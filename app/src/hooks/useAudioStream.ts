@@ -1,8 +1,16 @@
-import {useState, useCallback, useRef} from 'react';
-import {NativeModules, Platform, PermissionsAndroid} from 'react-native';
+import {useState, useCallback, useEffect} from 'react';
+import {
+  NativeModules,
+  NativeEventEmitter,
+  Platform,
+  PermissionsAndroid,
+} from 'react-native';
 import {PERMISSIONS, request, RESULTS} from 'react-native-permissions';
 
-const {AudioCaptureModule, MediaProjectionModule} = NativeModules;
+const {AudioCaptureModule, MediaProjectionModule, AudioStreamEventEmitter} =
+  NativeModules;
+
+const eventEmitter = new NativeEventEmitter(AudioStreamEventEmitter);
 
 export type StreamStatus = 'idle' | 'requesting' | 'streaming' | 'error';
 
@@ -24,17 +32,34 @@ export function useAudioStream() {
   const [status, setStatus] = useState<StreamStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const logIdRef = useRef(0);
 
   const addLog = useCallback((level: LogEntry['level'], message: string) => {
-    setLogs(prev => [
-      ...prev,
-      {timestamp: Date.now(), level, message},
-    ]);
+    setLogs(prev => [...prev, {timestamp: Date.now(), level, message}]);
   }, []);
 
   const clearLogs = useCallback(() => {
     setLogs([]);
+  }, []);
+
+  // Listen for native Kotlin log events
+  useEffect(() => {
+    const sub = eventEmitter.addListener(
+      'AudioStreamLog',
+      (event: {level: string; message: string; timestamp: number}) => {
+        const level = (
+          event.level === 'error'
+            ? 'error'
+            : event.level === 'warn'
+              ? 'warn'
+              : 'info'
+        ) as LogEntry['level'];
+        setLogs(prev => [
+          ...prev,
+          {timestamp: event.timestamp || Date.now(), level, message: event.message},
+        ]);
+      },
+    );
+    return () => sub.remove();
   }, []);
 
   const start = useCallback(
@@ -66,9 +91,10 @@ export function useAudioStream() {
         }
 
         addLog('info', 'Requesting media projection...');
-        const projection = await MediaProjectionModule.requestMediaProjection();
+        const projection =
+          await MediaProjectionModule.requestMediaProjection();
         const {code, data} = projection;
-        addLog('info', `Media projection granted (code=${code})`);
+        addLog('info', `Media projection granted (code=${code}, data length=${data?.length})`);
 
         const opts = {
           sampleRate: options?.sampleRate ?? 48000,
@@ -80,13 +106,13 @@ export function useAudioStream() {
 
         addLog(
           'info',
-          `Starting capture to ${host}:${port} (${opts.sampleRate}Hz, ${opts.channels}ch, frame=${opts.frameSize}, pacing=${opts.packetPacing}, repeat=${opts.repeatPackets})`,
+          `Calling startCapture -> ${host}:${port} (${opts.sampleRate}Hz, ${opts.channels}ch, frame=${opts.frameSize}, pacing=${opts.packetPacing}, repeat=${opts.repeatPackets})`,
         );
 
         AudioCaptureModule.startCapture(code, data, host, port, opts);
 
         setStatus('streaming');
-        addLog('info', 'Streaming started');
+        addLog('info', 'startCapture dispatched to native');
       } catch (e: unknown) {
         setStatus('error');
         const message = e instanceof Error ? e.message : String(e);

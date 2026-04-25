@@ -7,7 +7,10 @@ import com.facebook.react.uimanager.ViewManager
 
 class AudioCapturePackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-        return listOf(AudioCaptureModule(reactContext))
+        return listOf(
+            AudioCaptureModule(reactContext),
+            AudioStreamEventEmitter(reactContext)
+        )
     }
 
     @Suppress("DEPRECATION")

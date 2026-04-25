@@ -1,7 +1,6 @@
 package com.audiostream
 
 import android.content.Intent
-import android.net.Uri
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -21,8 +20,17 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
         options: ReadableMap?
     ) {
         val context = reactApplicationContext
+        AudioStreamEventEmitter.emit("info", "[Module] startCapture called: code=$projectionCode, host=$host, port=$port")
+        AudioStreamEventEmitter.emit("info", "[Module] projectionData length=${projectionData.length}")
 
-        val resultData = Intent.parseUri(projectionData, 0)
+        val resultData: Intent
+        try {
+            resultData = Intent.parseUri(projectionData, 0)
+            AudioStreamEventEmitter.emit("info", "[Module] Intent.parseUri success, action=${resultData.action}, extras=${resultData.extras?.keySet()}")
+        } catch (e: Exception) {
+            AudioStreamEventEmitter.emit("error", "[Module] Intent.parseUri failed: ${e.message}")
+            return
+        }
 
         val serviceIntent = Intent(context, AudioStreamService::class.java).apply {
             putExtra(AudioStreamService.EXTRA_RESULT_CODE, projectionCode)
@@ -49,11 +57,17 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
             }
         }
 
-        context.startForegroundService(serviceIntent)
+        try {
+            context.startForegroundService(serviceIntent)
+            AudioStreamEventEmitter.emit("info", "[Module] startForegroundService called")
+        } catch (e: Exception) {
+            AudioStreamEventEmitter.emit("error", "[Module] startForegroundService failed: ${e.message}")
+        }
     }
 
     @ReactMethod
     fun stopCapture() {
+        AudioStreamEventEmitter.emit("info", "[Module] stopCapture called")
         val context = reactApplicationContext
         val serviceIntent = Intent(context, AudioStreamService::class.java)
         context.stopService(serviceIntent)
