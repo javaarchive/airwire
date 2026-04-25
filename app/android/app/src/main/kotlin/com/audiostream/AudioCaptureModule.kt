@@ -53,6 +53,9 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
                 if (options.hasKey("repeatPackets")) {
                     putExtra(AudioStreamService.EXTRA_REPEAT_PACKETS, options.getInt("repeatPackets"))
                 }
+                if (options.hasKey("verboseLogging")) {
+                    putExtra(AudioStreamService.EXTRA_VERBOSE_LOGGING, options.getBoolean("verboseLogging"))
+                }
             }
         }
 

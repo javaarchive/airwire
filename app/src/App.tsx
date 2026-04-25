@@ -33,6 +33,7 @@ function App(): React.JSX.Element {
   const [frameSize, setFrameSize] = useState('480');
   const [packetPacing, setPacketPacing] = useState(true);
   const [repeatPackets, setRepeatPackets] = useState('1');
+  const [verboseLogging, setVerboseLogging] = useState(false);
 
   const {status, error, logs, start, stop, clearLogs} = useAudioStream();
   const logScrollRef = useRef<ScrollView>(null);
@@ -88,6 +89,7 @@ function App(): React.JSX.Element {
         frameSize: parseInt(frameSize, 10) || 480,
         packetPacing,
         repeatPackets: parseInt(repeatPackets, 10) || 1,
+        verboseLogging,
       };
       start(host, parseInt(port, 10) || 5005, options);
     }
@@ -202,6 +204,21 @@ function App(): React.JSX.Element {
             keyboardType="numeric"
             editable={!isActive}
           />
+
+          <TouchableOpacity
+            style={styles.toggleRow}
+            onPress={() => setVerboseLogging(!verboseLogging)}>
+            <Text style={styles.label}>Verbose Logging</Text>
+            <View
+              style={[
+                styles.toggle,
+                verboseLogging ? styles.toggleOn : styles.toggleOff,
+              ]}>
+              <Text style={styles.toggleText}>
+                {verboseLogging ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.statusContainer}>

@@ -33,6 +33,7 @@ class AudioStreamService : Service() {
         const val EXTRA_FRAME_SIZE = "frameSize"
         const val EXTRA_PACKET_PACING = "packetPacing"
         const val EXTRA_REPEAT_PACKETS = "repeatPackets"
+        const val EXTRA_VERBOSE_LOGGING = "verboseLogging"
 
         // Airwire protocol signature bytes
         const val SIGNATURE_BYTE_1: Byte = 13
@@ -76,6 +77,7 @@ class AudioStreamService : Service() {
         val frameSize = intent.getIntExtra(EXTRA_FRAME_SIZE, 480)
         val packetPacing = intent.getBooleanExtra(EXTRA_PACKET_PACING, true)
         val repeatPackets = intent.getIntExtra(EXTRA_REPEAT_PACKETS, 1)
+        val verboseLogging = intent.getBooleanExtra(EXTRA_VERBOSE_LOGGING, false)
 
         // Get the projection result data from the static holder
         val resultData = MediaProjectionHolder.resultData
@@ -119,7 +121,7 @@ class AudioStreamService : Service() {
             return START_NOT_STICKY
         }
 
-        startStreaming(host, port, sampleRate, channels, frameSize, packetPacing, repeatPackets)
+        startStreaming(host, port, sampleRate, channels, frameSize, packetPacing, repeatPackets, verboseLogging)
 
         return START_NOT_STICKY
     }
@@ -152,7 +154,8 @@ class AudioStreamService : Service() {
         channels: Int,
         frameSize: Int,
         packetPacing: Boolean,
-        repeatPackets: Int
+        repeatPackets: Int,
+        verboseLogging: Boolean
     ) {
         val projection = mediaProjection
         if (projection == null) {
@@ -292,7 +295,7 @@ class AudioStreamService : Service() {
                     }
                 }
 
-                if (totalPacketsSent > 0 && totalPacketsSent % 500 == 0L) {
+                if (verboseLogging && totalPacketsSent > 0 && totalPacketsSent % 500 == 0L) {
                     log("info", "[Thread] Sent $totalPacketsSent packets (${packet.size} bytes each)")
                 }
             }

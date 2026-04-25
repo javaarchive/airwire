@@ -20,6 +20,7 @@ export interface StreamOptions {
   frameSize?: number;
   packetPacing?: boolean;
   repeatPackets?: number;
+  verboseLogging?: boolean;
 }
 
 export interface LogEntry {
@@ -102,6 +103,7 @@ export function useAudioStream() {
           frameSize: options?.frameSize ?? 480,
           packetPacing: options?.packetPacing ?? true,
           repeatPackets: options?.repeatPackets ?? 1,
+          verboseLogging: options?.verboseLogging ?? false,
         };
 
         addLog(
