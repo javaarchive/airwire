@@ -56,6 +56,12 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
                 if (options.hasKey("verboseLogging")) {
                     putExtra(AudioStreamService.EXTRA_VERBOSE_LOGGING, options.getBoolean("verboseLogging"))
                 }
+                if (options.hasKey("volume")) {
+                    putExtra(AudioStreamService.EXTRA_VOLUME, options.getInt("volume"))
+                }
+                if (options.hasKey("logScaling")) {
+                    putExtra(AudioStreamService.EXTRA_LOG_SCALING, options.getBoolean("logScaling"))
+                }
             }
         }
 

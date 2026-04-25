@@ -21,6 +21,8 @@ export interface StreamOptions {
   packetPacing?: boolean;
   repeatPackets?: number;
   verboseLogging?: boolean;
+  volume?: number;
+  logScaling?: boolean;
 }
 
 export interface LogEntry {
@@ -104,6 +106,8 @@ export function useAudioStream() {
           packetPacing: options?.packetPacing ?? true,
           repeatPackets: options?.repeatPackets ?? 1,
           verboseLogging: options?.verboseLogging ?? false,
+          volume: options?.volume ?? 100,
+          logScaling: options?.logScaling ?? false,
         };
 
         addLog(

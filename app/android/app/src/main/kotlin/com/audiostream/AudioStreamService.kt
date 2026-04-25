@@ -34,6 +34,8 @@ class AudioStreamService : Service() {
         const val EXTRA_PACKET_PACING = "packetPacing"
         const val EXTRA_REPEAT_PACKETS = "repeatPackets"
         const val EXTRA_VERBOSE_LOGGING = "verboseLogging"
+        const val EXTRA_VOLUME = "volume"
+        const val EXTRA_LOG_SCALING = "logScaling"
 
         // Airwire protocol signature bytes
         const val SIGNATURE_BYTE_1: Byte = 13
@@ -78,6 +80,8 @@ class AudioStreamService : Service() {
         val packetPacing = intent.getBooleanExtra(EXTRA_PACKET_PACING, true)
         val repeatPackets = intent.getIntExtra(EXTRA_REPEAT_PACKETS, 1)
         val verboseLogging = intent.getBooleanExtra(EXTRA_VERBOSE_LOGGING, false)
+        val volume = intent.getIntExtra(EXTRA_VOLUME, 100)
+        val logScaling = intent.getBooleanExtra(EXTRA_LOG_SCALING, false)
 
         // Get the projection result data from the static holder
         val resultData = MediaProjectionHolder.resultData
@@ -121,7 +125,7 @@ class AudioStreamService : Service() {
             return START_NOT_STICKY
         }
 
-        startStreaming(host, port, sampleRate, channels, frameSize, packetPacing, repeatPackets, verboseLogging)
+        startStreaming(host, port, sampleRate, channels, frameSize, packetPacing, repeatPackets, verboseLogging, volume, logScaling)
 
         return START_NOT_STICKY
     }
@@ -155,7 +159,9 @@ class AudioStreamService : Service() {
         frameSize: Int,
         packetPacing: Boolean,
         repeatPackets: Int,
-        verboseLogging: Boolean
+        verboseLogging: Boolean,
+        volume: Int,
+        logScaling: Boolean
     ) {
         val projection = mediaProjection
         if (projection == null) {
@@ -229,6 +235,18 @@ class AudioStreamService : Service() {
         val recState = audioRecord?.recordingState
         log("info", "[Stream] AudioRecord recordingState=$recState (3=recording)")
 
+        // Compute volume gain factor
+        val clampedVolume = volume.coerceIn(0, 100)
+        val gain: Float = if (logScaling) {
+            // Logarithmic: map 0-100 linearly to a log curve
+            // At 0 -> 0.0, at 100 -> 1.0, with perceptual scaling
+            if (clampedVolume == 0) 0.0f
+            else (Math.log10(1.0 + (clampedVolume / 100.0) * 9.0) / Math.log10(10.0)).toFloat()
+        } else {
+            clampedVolume / 100.0f
+        }
+        log("info", "[Stream] Volume=$clampedVolume%, logScaling=$logScaling, gain=$gain")
+
         val readBuffer = ShortArray(frameSize * channels)
 
         streamThread = Thread({
@@ -254,6 +272,13 @@ class AudioStreamService : Service() {
                     continue
                 }
                 if (shortsRead == 0) continue
+
+                // Apply volume gain to samples
+                if (gain < 1.0f) {
+                    for (s in 0 until shortsRead) {
+                        readBuffer[s] = (readBuffer[s] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    }
+                }
 
                 val pcmBytes = ByteArray(shortsRead * 2)
                 ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(readBuffer, 0, shortsRead)

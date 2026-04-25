@@ -11,6 +11,7 @@ import {
   Clipboard,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Slider from '@react-native-community/slider';
 import {useAudioStream, StreamOptions} from './hooks/useAudioStream';
 
 const CONFIG_KEY = '@airwire_config';
@@ -34,6 +35,8 @@ function App(): React.JSX.Element {
   const [packetPacing, setPacketPacing] = useState(true);
   const [repeatPackets, setRepeatPackets] = useState('1');
   const [verboseLogging, setVerboseLogging] = useState(false);
+  const [volume, setVolume] = useState(100);
+  const [logScaling, setLogScaling] = useState(false);
 
   const {status, error, logs, start, stop, clearLogs} = useAudioStream();
   const logScrollRef = useRef<ScrollView>(null);
@@ -90,6 +93,8 @@ function App(): React.JSX.Element {
         packetPacing,
         repeatPackets: parseInt(repeatPackets, 10) || 1,
         verboseLogging,
+        volume,
+        logScaling,
       };
       start(host, parseInt(port, 10) || 5005, options);
     }
@@ -173,6 +178,34 @@ function App(): React.JSX.Element {
             keyboardType="numeric"
             editable={!isActive}
           />
+
+          <Text style={styles.label}>Volume: {volume}%</Text>
+          <Slider
+            style={styles.slider}
+            minimumValue={0}
+            maximumValue={100}
+            step={1}
+            value={volume}
+            onValueChange={setVolume}
+            minimumTrackTintColor="#4cc9f0"
+            maximumTrackTintColor="#333"
+            thumbTintColor="#4cc9f0"
+          />
+
+          <TouchableOpacity
+            style={styles.toggleRow}
+            onPress={() => setLogScaling(!logScaling)}>
+            <Text style={styles.label}>Logarithmic Volume</Text>
+            <View
+              style={[
+                styles.toggle,
+                logScaling ? styles.toggleOn : styles.toggleOff,
+              ]}>
+              <Text style={styles.toggleText}>
+                {logScaling ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.card}>
@@ -373,6 +406,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: 'bold',
     color: '#fff',
+  },
+  slider: {
+    width: '100%',
+    height: 40,
+    marginTop: 4,
   },
   statusContainer: {
     flexDirection: 'row',
