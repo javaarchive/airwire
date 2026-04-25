@@ -62,6 +62,9 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
                 if (options.hasKey("logScaling")) {
                     putExtra(AudioStreamService.EXTRA_LOG_SCALING, options.getBoolean("logScaling"))
                 }
+                if (options.hasKey("muteLocal")) {
+                    putExtra(AudioStreamService.EXTRA_MUTE_LOCAL, options.getBoolean("muteLocal"))
+                }
             }
         }
 

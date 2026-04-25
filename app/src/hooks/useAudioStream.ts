@@ -1,4 +1,4 @@
-import {useState, useCallback, useEffect} from 'react';
+import {useState, useCallback, useEffect, useRef} from 'react';
 import {
   NativeModules,
   NativeEventEmitter,
@@ -23,6 +23,7 @@ export interface StreamOptions {
   verboseLogging?: boolean;
   volume?: number;
   logScaling?: boolean;
+  muteLocal?: boolean;
 }
 
 export interface LogEntry {
@@ -35,6 +36,7 @@ export function useAudioStream() {
   const [status, setStatus] = useState<StreamStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const onVolumeChangeRef = useRef<((vol: number) => void) | null>(null);
 
   const addLog = useCallback((level: LogEntry['level'], message: string) => {
     setLogs(prev => [...prev, {timestamp: Date.now(), level, message}]);
@@ -49,6 +51,15 @@ export function useAudioStream() {
     const sub = eventEmitter.addListener(
       'AudioStreamLog',
       (event: {level: string; message: string; timestamp: number}) => {
+        // Handle volume change events from MediaSession
+        if (event.level === 'volume_change') {
+          const vol = parseInt(event.message, 10);
+          if (!isNaN(vol) && onVolumeChangeRef.current) {
+            onVolumeChangeRef.current(vol);
+          }
+          return;
+        }
+
         const level = (
           event.level === 'error'
             ? 'error'
@@ -64,6 +75,13 @@ export function useAudioStream() {
     );
     return () => sub.remove();
   }, []);
+
+  const setOnVolumeChange = useCallback(
+    (cb: ((vol: number) => void) | null) => {
+      onVolumeChangeRef.current = cb;
+    },
+    [],
+  );
 
   const start = useCallback(
     async (host: string, port: number, options?: StreamOptions) => {
@@ -108,6 +126,7 @@ export function useAudioStream() {
           verboseLogging: options?.verboseLogging ?? false,
           volume: options?.volume ?? 100,
           logScaling: options?.logScaling ?? false,
+          muteLocal: options?.muteLocal ?? false,
         };
 
         addLog(
@@ -137,5 +156,5 @@ export function useAudioStream() {
     addLog('info', 'Capture stopped');
   }, [addLog]);
 
-  return {status, error, logs, start, stop, clearLogs};
+  return {status, error, logs, start, stop, clearLogs, setOnVolumeChange};
 }

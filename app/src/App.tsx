@@ -37,8 +37,15 @@ function App(): React.JSX.Element {
   const [verboseLogging, setVerboseLogging] = useState(false);
   const [volume, setVolume] = useState(100);
   const [logScaling, setLogScaling] = useState(false);
+  const [muteLocal, setMuteLocal] = useState(false);
 
-  const {status, error, logs, start, stop, clearLogs} = useAudioStream();
+  const {status, error, logs, start, stop, clearLogs, setOnVolumeChange} = useAudioStream();
+
+  // Sync volume slider when MediaSession changes volume via hardware keys
+  useEffect(() => {
+    setOnVolumeChange((vol: number) => setVolume(vol));
+    return () => setOnVolumeChange(null);
+  }, [setOnVolumeChange]);
   const logScrollRef = useRef<ScrollView>(null);
   const configLoaded = useRef(false);
 
@@ -95,6 +102,7 @@ function App(): React.JSX.Element {
         verboseLogging,
         volume,
         logScaling,
+        muteLocal,
       };
       start(host, parseInt(port, 10) || 5005, options);
     }
@@ -203,6 +211,22 @@ function App(): React.JSX.Element {
               ]}>
               <Text style={styles.toggleText}>
                 {logScaling ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.toggleRow}
+            onPress={() => !isActive && setMuteLocal(!muteLocal)}
+            disabled={isActive}>
+            <Text style={styles.label}>Mute Local Audio</Text>
+            <View
+              style={[
+                styles.toggle,
+                muteLocal ? styles.toggleOn : styles.toggleOff,
+              ]}>
+              <Text style={styles.toggleText}>
+                {muteLocal ? 'ON' : 'OFF'}
               </Text>
             </View>
           </TouchableOpacity>
