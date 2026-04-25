@@ -21,20 +21,19 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
     ) {
         val context = reactApplicationContext
         AudioStreamEventEmitter.emit("info", "[Module] startCapture called: code=$projectionCode, host=$host, port=$port")
-        AudioStreamEventEmitter.emit("info", "[Module] projectionData length=${projectionData.length}")
 
-        val resultData: Intent
-        try {
-            resultData = Intent.parseUri(projectionData, 0)
-            AudioStreamEventEmitter.emit("info", "[Module] Intent.parseUri success, action=${resultData.action}, extras=${resultData.extras?.keySet()}")
-        } catch (e: Exception) {
-            AudioStreamEventEmitter.emit("error", "[Module] Intent.parseUri failed: ${e.message}")
+        // Retrieve the stored projection intent from the static holder
+        val holderCode = MediaProjectionHolder.resultCode
+        val holderData = MediaProjectionHolder.resultData
+        AudioStreamEventEmitter.emit("info", "[Module] Holder: code=$holderCode, data=${holderData != null}")
+
+        if (holderData == null) {
+            AudioStreamEventEmitter.emit("error", "[Module] MediaProjectionHolder.resultData is null — projection was not stored")
             return
         }
 
         val serviceIntent = Intent(context, AudioStreamService::class.java).apply {
-            putExtra(AudioStreamService.EXTRA_RESULT_CODE, projectionCode)
-            putExtra(AudioStreamService.EXTRA_RESULT_DATA, resultData)
+            putExtra(AudioStreamService.EXTRA_RESULT_CODE, holderCode)
             putExtra(AudioStreamService.EXTRA_HOST, host)
             putExtra(AudioStreamService.EXTRA_PORT, port)
 

@@ -58,9 +58,14 @@ class MediaProjectionModule(reactContext: ReactApplicationContext) :
             return
         }
 
+        // Store the raw intent in the static holder so the service can access it
+        // directly without lossy URI serialization
+        MediaProjectionHolder.store(resultCode, data)
+
         val result = Arguments.createMap().apply {
             putInt("code", resultCode)
-            putString("data", data.toUri(0))
+            // Pass a token; the actual intent is in MediaProjectionHolder
+            putString("data", "holder")
         }
         promise.resolve(result)
     }

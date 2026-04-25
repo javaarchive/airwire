@@ -26,7 +26,6 @@ class AudioStreamService : Service() {
         const val NOTIFICATION_ID = 1
 
         const val EXTRA_RESULT_CODE = "resultCode"
-        const val EXTRA_RESULT_DATA = "resultData"
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
         const val EXTRA_SAMPLE_RATE = "sampleRate"
@@ -70,7 +69,6 @@ class AudioStreamService : Service() {
         }
 
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
-        val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         val host = intent.getStringExtra(EXTRA_HOST) ?: "192.168.1.1"
         val port = intent.getIntExtra(EXTRA_PORT, 5005)
         val sampleRate = intent.getIntExtra(EXTRA_SAMPLE_RATE, 48000)
@@ -79,11 +77,15 @@ class AudioStreamService : Service() {
         val packetPacing = intent.getBooleanExtra(EXTRA_PACKET_PACING, true)
         val repeatPackets = intent.getIntExtra(EXTRA_REPEAT_PACKETS, 1)
 
-        log("info", "[Service] resultCode=$resultCode, resultData=${resultData != null}, host=$host, port=$port")
+        // Get the projection result data from the static holder
+        val resultData = MediaProjectionHolder.resultData
+        val holderCode = MediaProjectionHolder.resultCode
+
+        log("info", "[Service] resultCode=$resultCode, holderCode=$holderCode, resultData=${resultData != null}, host=$host, port=$port")
         log("info", "[Service] sampleRate=$sampleRate, channels=$channels, frameSize=$frameSize, pacing=$packetPacing, repeat=$repeatPackets")
 
         if (resultData == null) {
-            log("error", "[Service] resultData is null! Cannot get MediaProjection")
+            log("error", "[Service] resultData from holder is null! Cannot get MediaProjection")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -100,8 +102,11 @@ class AudioStreamService : Service() {
 
         try {
             val projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjection = projectionManager.getMediaProjection(resultCode, resultData)
+            mediaProjection = projectionManager.getMediaProjection(holderCode, resultData)
             log("info", "[Service] MediaProjection obtained: ${mediaProjection != null}")
+
+            // Clear the holder now that we've consumed it
+            MediaProjectionHolder.clear()
         } catch (e: Exception) {
             log("error", "[Service] getMediaProjection failed: ${e.message}")
             stopSelf()
@@ -201,7 +206,7 @@ class AudioStreamService : Service() {
 
         try {
             udpSocket = DatagramSocket()
-            log("info", "[Stream] DatagramSocket opened on port ${udpSocket?.localPort}")
+            log("info", "[Stream] DatagramSocket opened on local port ${udpSocket?.localPort}")
         } catch (e: Exception) {
             log("error", "[Stream] DatagramSocket creation failed: ${e.message}")
             return
@@ -247,20 +252,16 @@ class AudioStreamService : Service() {
                 }
                 if (shortsRead == 0) continue
 
-                // Convert shorts to little-endian bytes (airwire PCM codec format)
                 val pcmBytes = ByteArray(shortsRead * 2)
                 ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(readBuffer, 0, shortsRead)
 
-                // Build airwire packet: signature + [packet_id] + pcm data
                 val packetIdBytes = if (packetPacing) PACKET_ID_SIZE else 0
                 val packet = ByteArray(SIGNATURE_SIZE + packetIdBytes + pcmBytes.size)
                 var offset = 0
 
-                // Signature
                 packet[offset++] = SIGNATURE_BYTE_1
                 packet[offset++] = SIGNATURE_BYTE_2
 
-                // Packet ID (big-endian i64) if pacing enabled
                 if (packetPacing) {
                     ByteBuffer.wrap(packet, offset, PACKET_ID_SIZE)
                         .order(ByteOrder.BIG_ENDIAN)
@@ -268,7 +269,6 @@ class AudioStreamService : Service() {
                     offset += PACKET_ID_SIZE
                 }
 
-                // PCM audio data
                 System.arraycopy(pcmBytes, 0, packet, offset, pcmBytes.size)
 
                 val datagram = DatagramPacket(packet, packet.size, targetAddress, port)
@@ -292,7 +292,6 @@ class AudioStreamService : Service() {
                     }
                 }
 
-                // Log progress periodically (every ~500 packets)
                 if (totalPacketsSent > 0 && totalPacketsSent % 500 == 0L) {
                     log("info", "[Thread] Sent $totalPacketsSent packets (${packet.size} bytes each)")
                 }

@@ -8,6 +8,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  Clipboard,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useAudioStream, StreamOptions} from './hooks/useAudioStream';
@@ -239,9 +240,21 @@ function App(): React.JSX.Element {
         <View style={styles.logCard}>
           <View style={styles.logHeader}>
             <Text style={styles.sectionTitle}>Log</Text>
-            <TouchableOpacity onPress={clearLogs}>
-              <Text style={styles.clearText}>Clear</Text>
-            </TouchableOpacity>
+            <View style={styles.logActions}>
+              <TouchableOpacity
+                onPress={() => {
+                  const text = logs
+                    .map(e => `${formatTime(e.timestamp)} [${e.level}] ${e.message}`)
+                    .join('\n');
+                  Clipboard.setString(text);
+                }}
+                style={styles.logActionButton}>
+                <Text style={styles.clearText}>Copy All</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={clearLogs} style={styles.logActionButton}>
+                <Text style={styles.clearText}>Clear</Text>
+              </TouchableOpacity>
+            </View>
           </View>
           <ScrollView
             ref={logScrollRef}
@@ -253,6 +266,7 @@ function App(): React.JSX.Element {
             {logs.map((entry, i) => (
               <Text
                 key={`${entry.timestamp}-${i}`}
+                selectable
                 style={[
                   styles.logEntry,
                   entry.level === 'error'
@@ -400,6 +414,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 8,
+  },
+  logActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  logActionButton: {
+    paddingHorizontal: 4,
   },
   clearText: {
     color: '#4cc9f0',
