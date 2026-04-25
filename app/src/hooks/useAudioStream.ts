@@ -156,5 +156,12 @@ export function useAudioStream() {
     addLog('info', 'Capture stopped');
   }, [addLog]);
 
-  return {status, error, logs, start, stop, clearLogs, setOnVolumeChange};
+  const updateVolume = useCallback(
+    (volume: number, logScaling: boolean) => {
+      AudioCaptureModule.updateVolume(volume, logScaling);
+    },
+    [],
+  );
+
+  return {status, error, logs, start, stop, clearLogs, setOnVolumeChange, updateVolume};
 }

@@ -39,13 +39,31 @@ function App(): React.JSX.Element {
   const [logScaling, setLogScaling] = useState(false);
   const [muteLocal, setMuteLocal] = useState(false);
 
-  const {status, error, logs, start, stop, clearLogs, setOnVolumeChange} = useAudioStream();
+  const {status, error, logs, start, stop, clearLogs, setOnVolumeChange, updateVolume} = useAudioStream();
 
   // Sync volume slider when MediaSession changes volume via hardware keys
   useEffect(() => {
     setOnVolumeChange((vol: number) => setVolume(vol));
     return () => setOnVolumeChange(null);
   }, [setOnVolumeChange]);
+
+  // Push volume changes to the native service in real-time during streaming
+  const handleVolumeChange = useCallback(
+    (val: number) => {
+      setVolume(val);
+      if (status === 'streaming') {
+        updateVolume(val, logScaling);
+      }
+    },
+    [status, logScaling, updateVolume],
+  );
+
+  // Also push when logScaling toggles during streaming
+  useEffect(() => {
+    if (status === 'streaming') {
+      updateVolume(volume, logScaling);
+    }
+  }, [logScaling]); // eslint-disable-line react-hooks/exhaustive-deps
   const logScrollRef = useRef<ScrollView>(null);
   const configLoaded = useRef(false);
 
@@ -194,7 +212,7 @@ function App(): React.JSX.Element {
             maximumValue={100}
             step={1}
             value={volume}
-            onValueChange={setVolume}
+            onValueChange={handleVolumeChange}
             minimumTrackTintColor="#4cc9f0"
             maximumTrackTintColor="#333"
             thumbTintColor="#4cc9f0"

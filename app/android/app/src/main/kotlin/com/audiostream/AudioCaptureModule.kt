@@ -77,6 +77,17 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun updateVolume(volume: Int, logScaling: Boolean) {
+        val svc = AudioStreamService.instance
+        if (svc == null) {
+            AudioStreamEventEmitter.emit("warn", "[Module] updateVolume: service not running")
+            return
+        }
+        svc.applyVolume(volume, logScaling)
+        svc.syncMediaSessionVolume(volume)
+    }
+
+    @ReactMethod
     fun stopCapture() {
         AudioStreamEventEmitter.emit("info", "[Module] stopCapture called")
         val context = reactApplicationContext

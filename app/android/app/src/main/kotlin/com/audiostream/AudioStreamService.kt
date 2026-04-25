@@ -51,6 +51,11 @@ class AudioStreamService : Service() {
         const val SIGNATURE_SIZE = 2
         const val PACKET_ID_SIZE = 8
 
+        // Static instance so AudioCaptureModule can call updateVolume
+        @Volatile
+        var instance: AudioStreamService? = null
+            private set
+
         private fun log(level: String, message: String) {
             AudioStreamEventEmitter.emit(level, message)
         }
@@ -61,7 +66,8 @@ class AudioStreamService : Service() {
     private var udpSocket: DatagramSocket? = null
     private var streamThread: Thread? = null
     @Volatile private var isStreaming = false
-    @Volatile private var currentGain: Float = 1.0f
+    @Volatile var currentGain: Float = 1.0f
+    @Volatile var currentLogScaling: Boolean = false
 
     // Locks
     private var wakeLock: PowerManager.WakeLock? = null
@@ -74,11 +80,13 @@ class AudioStreamService : Service() {
 
     // MediaSession
     private var mediaSession: MediaSession? = null
+    private var volumeProvider: VolumeProvider? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createNotificationChannel()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         log("info", "[Service] onCreate")
@@ -106,6 +114,8 @@ class AudioStreamService : Service() {
         val logScaling = intent.getBooleanExtra(EXTRA_LOG_SCALING, false)
         val muteLocal = intent.getBooleanExtra(EXTRA_MUTE_LOCAL, false)
 
+        currentLogScaling = logScaling
+
         val resultData = MediaProjectionHolder.resultData
         val holderCode = MediaProjectionHolder.resultCode
 
@@ -117,6 +127,9 @@ class AudioStreamService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        // Set up MediaSession before startForeground so the notification can reference it
+        setupMediaSession(volume, logScaling)
 
         try {
             val notification = buildNotification()
@@ -145,19 +158,12 @@ class AudioStreamService : Service() {
             return START_NOT_STICKY
         }
 
-        // Acquire wake lock
         acquireWakeLock()
-
-        // Acquire Wi-Fi lock
         acquireWifiLock()
 
-        // Mute local audio if requested
         if (muteLocal) {
             muteLocalAudio()
         }
-
-        // Set up MediaSession for volume key control
-        setupMediaSession(volume, logScaling)
 
         startStreaming(host, port, sampleRate, channels, frameSize, packetPacing, repeatPackets, verboseLogging, volume, logScaling)
 
@@ -179,6 +185,7 @@ class AudioStreamService : Service() {
     private fun acquireWifiLock() {
         try {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
             wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "airwire::streaming").apply {
                 acquire()
             }
@@ -192,7 +199,7 @@ class AudioStreamService : Service() {
         try {
             val am = audioManager ?: return
             savedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
             didMute = true
             log("info", "[Service] Local audio muted (saved volume=$savedVolume)")
         } catch (e: Exception) {
@@ -204,9 +211,11 @@ class AudioStreamService : Service() {
         if (!didMute) return
         try {
             val am = audioManager ?: return
-            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            if (savedVolume >= 0) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0)
+            }
             didMute = false
-            log("info", "[Service] Local audio restored")
+            log("info", "[Service] Local audio restored to $savedVolume")
         } catch (e: Exception) {
             log("warn", "[Service] Unmute failed: ${e.message}")
         }
@@ -218,10 +227,11 @@ class AudioStreamService : Service() {
                 setPlaybackState(
                     PlaybackState.Builder()
                         .setState(PlaybackState.STATE_PLAYING, 0, 1.0f)
+                        .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_STOP)
                         .build()
                 )
 
-                setPlaybackToRemote(object : VolumeProvider(
+                val vp = object : VolumeProvider(
                     VOLUME_CONTROL_ABSOLUTE,
                     100,
                     initialVolume.coerceIn(0, 100)
@@ -229,8 +239,7 @@ class AudioStreamService : Service() {
                     override fun onSetVolumeTo(volume: Int) {
                         val clamped = volume.coerceIn(0, 100)
                         setCurrentVolume(clamped)
-                        updateGain(clamped, logScaling)
-                        AudioStreamEventEmitter.emit("info", "[MediaSession] Volume set to $clamped%")
+                        applyVolume(clamped, currentLogScaling)
                         AudioStreamEventEmitter.emit("volume_change", clamped.toString())
                     }
 
@@ -244,12 +253,12 @@ class AudioStreamService : Service() {
                             else -> current
                         }
                         setCurrentVolume(newVol)
-                        updateGain(newVol, logScaling)
-                        AudioStreamEventEmitter.emit("info", "[MediaSession] Volume adjusted to $newVol%")
+                        applyVolume(newVol, currentLogScaling)
                         AudioStreamEventEmitter.emit("volume_change", newVol.toString())
                     }
-                })
-
+                }
+                volumeProvider = vp
+                setPlaybackToRemote(vp)
                 isActive = true
             }
             log("info", "[Service] MediaSession created and active")
@@ -258,14 +267,21 @@ class AudioStreamService : Service() {
         }
     }
 
-    private fun updateGain(volume: Int, logScaling: Boolean) {
+    /** Called from AudioCaptureModule.updateVolume or from MediaSession VolumeProvider */
+    fun applyVolume(volume: Int, logScaling: Boolean) {
         val clamped = volume.coerceIn(0, 100)
+        currentLogScaling = logScaling
         currentGain = if (logScaling) {
             if (clamped == 0) 0.0f
             else (Math.log10(1.0 + (clamped / 100.0) * 9.0) / Math.log10(10.0)).toFloat()
         } else {
             clamped / 100.0f
         }
+    }
+
+    /** Called from AudioCaptureModule to sync MediaSession's volume display */
+    fun syncMediaSessionVolume(volume: Int) {
+        volumeProvider?.setCurrentVolume(volume.coerceIn(0, 100))
     }
 
     private fun createNotificationChannel() {
@@ -281,12 +297,22 @@ class AudioStreamService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Audio Stream")
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Airwire Streamer")
             .setContentText("Streaming audio")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
-            .build()
+
+        // Attach MediaSession token so system volume UI routes here
+        val session = mediaSession
+        if (session != null) {
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+            )
+        }
+
+        return builder.build()
     }
 
     private fun startStreaming(
@@ -374,7 +400,7 @@ class AudioStreamService : Service() {
         log("info", "[Stream] AudioRecord recordingState=$recState (3=recording)")
 
         // Set initial gain
-        updateGain(volume, logScaling)
+        applyVolume(volume, logScaling)
         log("info", "[Stream] Initial volume=$volume%, logScaling=$logScaling, gain=$currentGain")
 
         val readBuffer = ShortArray(frameSize * channels)
@@ -403,7 +429,7 @@ class AudioStreamService : Service() {
                 }
                 if (shortsRead == 0) continue
 
-                // Apply volume gain (read currentGain which may be updated by MediaSession)
+                // Read the volatile gain (may be updated by slider or MediaSession at any time)
                 val gain = currentGain
                 if (gain < 1.0f) {
                     for (s in 0 until shortsRead) {
@@ -481,27 +507,26 @@ class AudioStreamService : Service() {
         try { mediaProjection?.stop() } catch (_: Exception) {}
         mediaProjection = null
 
-        // Release MediaSession
         try {
             mediaSession?.isActive = false
             mediaSession?.release()
         } catch (_: Exception) {}
         mediaSession = null
+        volumeProvider = null
 
-        // Restore local audio
         restoreLocalAudio()
 
-        // Release wake lock
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {}
         wakeLock = null
 
-        // Release Wi-Fi lock
         try {
             if (wifiLock?.isHeld == true) wifiLock?.release()
         } catch (_: Exception) {}
         wifiLock = null
+
+        instance = null
 
         log("info", "[Service] All resources released")
 
