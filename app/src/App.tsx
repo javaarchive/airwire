@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useState, useRef, useEffect} from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -20,7 +20,12 @@ function App(): React.JSX.Element {
   const [packetPacing, setPacketPacing] = useState(true);
   const [repeatPackets, setRepeatPackets] = useState('1');
 
-  const {status, error, start, stop} = useAudioStream();
+  const {status, error, logs, start, stop, clearLogs} = useAudioStream();
+  const logScrollRef = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    logScrollRef.current?.scrollToEnd({animated: true});
+  }, [logs]);
 
   const handleToggle = () => {
     if (status === 'streaming') {
@@ -38,6 +43,11 @@ function App(): React.JSX.Element {
   };
 
   const isActive = status === 'streaming' || status === 'requesting';
+
+  const formatTime = (ts: number) => {
+    const d = new Date(ts);
+    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}:${d.getSeconds().toString().padStart(2, '0')}.${d.getMilliseconds().toString().padStart(3, '0')}`;
+  };
 
   return (
     <SafeAreaView style={styles.container}>
@@ -175,6 +185,39 @@ function App(): React.JSX.Element {
             {status === 'streaming' ? 'Stop' : 'Start'}
           </Text>
         </TouchableOpacity>
+
+        <View style={styles.logCard}>
+          <View style={styles.logHeader}>
+            <Text style={styles.sectionTitle}>Log</Text>
+            <TouchableOpacity onPress={clearLogs}>
+              <Text style={styles.clearText}>Clear</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView
+            ref={logScrollRef}
+            style={styles.logScroll}
+            nestedScrollEnabled>
+            {logs.length === 0 && (
+              <Text style={styles.logEmpty}>No log entries yet</Text>
+            )}
+            {logs.map((entry, i) => (
+              <Text
+                key={`${entry.timestamp}-${i}`}
+                style={[
+                  styles.logEntry,
+                  entry.level === 'error'
+                    ? styles.logError
+                    : entry.level === 'warn'
+                      ? styles.logWarn
+                      : styles.logInfo,
+                ]}>
+                <Text style={styles.logTime}>{formatTime(entry.timestamp)}</Text>
+                {' '}
+                {entry.message}
+              </Text>
+            ))}
+          </ScrollView>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -293,6 +336,52 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
     color: '#fff',
+  },
+  logCard: {
+    backgroundColor: '#0d1117',
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 20,
+    borderWidth: 1,
+    borderColor: '#21262d',
+  },
+  logHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  clearText: {
+    color: '#4cc9f0',
+    fontSize: 13,
+  },
+  logScroll: {
+    maxHeight: 240,
+  },
+  logEmpty: {
+    color: '#555',
+    fontSize: 12,
+    fontStyle: 'italic',
+    textAlign: 'center',
+    paddingVertical: 16,
+  },
+  logEntry: {
+    fontSize: 11,
+    fontFamily: 'monospace',
+    paddingVertical: 2,
+    lineHeight: 16,
+  },
+  logTime: {
+    color: '#666',
+  },
+  logInfo: {
+    color: '#8b949e',
+  },
+  logWarn: {
+    color: '#d29922',
+  },
+  logError: {
+    color: '#f85149',
   },
 });
 
