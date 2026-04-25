@@ -1,4 +1,4 @@
-import React, {useState, useRef, useEffect} from 'react';
+import React, {useState, useRef, useEffect, useCallback} from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -9,7 +9,20 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useAudioStream, StreamOptions} from './hooks/useAudioStream';
+
+const CONFIG_KEY = '@airwire_config';
+
+interface SavedConfig {
+  host: string;
+  port: string;
+  sampleRate: string;
+  channels: string;
+  frameSize: string;
+  packetPacing: boolean;
+  repeatPackets: string;
+}
 
 function App(): React.JSX.Element {
   const [host, setHost] = useState('192.168.1.x');
@@ -22,6 +35,43 @@ function App(): React.JSX.Element {
 
   const {status, error, logs, start, stop, clearLogs} = useAudioStream();
   const logScrollRef = useRef<ScrollView>(null);
+  const configLoaded = useRef(false);
+
+  useEffect(() => {
+    AsyncStorage.getItem(CONFIG_KEY).then(raw => {
+      if (raw) {
+        try {
+          const saved: SavedConfig = JSON.parse(raw);
+          setHost(saved.host);
+          setPort(saved.port);
+          setSampleRate(saved.sampleRate);
+          setChannels(saved.channels);
+          setFrameSize(saved.frameSize);
+          setPacketPacing(saved.packetPacing);
+          setRepeatPackets(saved.repeatPackets);
+        } catch {}
+      }
+      configLoaded.current = true;
+    });
+  }, []);
+
+  const saveConfig = useCallback(() => {
+    if (!configLoaded.current) return;
+    const config: SavedConfig = {
+      host,
+      port,
+      sampleRate,
+      channels,
+      frameSize,
+      packetPacing,
+      repeatPackets,
+    };
+    AsyncStorage.setItem(CONFIG_KEY, JSON.stringify(config)).catch(() => {});
+  }, [host, port, sampleRate, channels, frameSize, packetPacing, repeatPackets]);
+
+  useEffect(() => {
+    saveConfig();
+  }, [saveConfig]);
 
   useEffect(() => {
     logScrollRef.current?.scrollToEnd({animated: true});
