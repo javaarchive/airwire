@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Security
+import CryptoKit
 
 /// Direct file-based App Group container helper (bypasses `cfprefsd`, which can isolate
 /// `UserDefaults(suiteName:)` on TrollStore). Returns `nil` when no App Group container exists
@@ -40,13 +41,15 @@ public enum AirwireSharedContainer {
 
     /// Returns a persistent per-install 256-bit hex secret stored in the App Group container
     /// when available, or `nil` when no shared container exists (e.g. TrollStore system app).
+    /// Uses `O_CREAT | O_EXCL` so concurrent first-launch reads between app and extension
+    /// always converge on the same secret.
     public static func ipcSecret() -> String? {
         secretLock.lock()
         defer { secretLock.unlock() }
         if let existing = cachedSecret {
             return existing
         }
-        guard containerURL != nil else { return nil }
+        guard let url = fileURL("ipc_secret.json") else { return nil }
         if let stored = readJSON(String.self, filename: "ipc_secret.json"), !stored.isEmpty {
             cachedSecret = stored
             return stored
@@ -56,9 +59,33 @@ public enum AirwireSharedContainer {
             return nil
         }
         let generated = bytes.map { String(format: "%02x", $0) }.joined()
-        writeJSON(generated, filename: "ipc_secret.json")
-        cachedSecret = generated
-        return generated
+        guard let encoded = try? JSONEncoder().encode(generated) else { return nil }
+
+        // Atomically create only if the file does not already exist.
+        let tmpURL = url.deletingLastPathComponent().appendingPathComponent("ipc_secret.\(UUID().uuidString).tmp")
+        do {
+            try encoded.write(to: tmpURL, options: .atomic)
+            let linked = tmpURL.withUnsafeFileSystemRepresentation { src in
+                url.withUnsafeFileSystemRepresentation { dst in
+                    guard let s = src, let d = dst else { return Int32(-1) }
+                    return Darwin.link(s, d)
+                }
+            }
+            try? FileManager.default.removeItem(at: tmpURL)
+            if linked == 0 {
+                cachedSecret = generated
+                return generated
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+        }
+
+        // Another process won the race; read its committed secret.
+        if let winner = readJSON(String.self, filename: "ipc_secret.json"), !winner.isEmpty {
+            cachedSecret = winner
+            return winner
+        }
+        return nil
     }
 }
 
@@ -72,23 +99,46 @@ public struct AirwireIPCMessage: Codable {
     }
 
     public var kind: Kind
-    public var token: String?
+    public var nonce: String?
+    public var mac: String?
     public var config: AirwireConfig?
     public var stats: AirwireLiveStats?
     public var log: AirwireLogEntry?
 
     public init(
         kind: Kind,
-        token: String? = nil,
+        nonce: String? = nil,
+        mac: String? = nil,
         config: AirwireConfig? = nil,
         stats: AirwireLiveStats? = nil,
         log: AirwireLogEntry? = nil
     ) {
         self.kind = kind
-        self.token = token
+        self.nonce = nonce
+        self.mac = mac
         self.config = config
         self.stats = stats
         self.log = log
+    }
+
+    public static func computeMAC(kind: Kind, nonce: String, secret: String) -> String {
+        let key = SymmetricKey(data: Data(secret.utf8))
+        let payload = Data("\(kind.rawValue):\(nonce)".utf8)
+        let code = HMAC<SHA256>.authenticationCode(for: payload, using: key)
+        return code.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public mutating func sign(with secret: String?) {
+        guard let secret = secret else { return }
+        let n = UUID().uuidString
+        self.nonce = n
+        self.mac = Self.computeMAC(kind: kind, nonce: n, secret: secret)
+    }
+
+    public func verify(with secret: String) -> Bool {
+        guard let n = nonce, let m = mac, !n.isEmpty, !m.isEmpty else { return false }
+        let expected = Self.computeMAC(kind: kind, nonce: n, secret: secret)
+        return m == expected
     }
 }
 
@@ -209,7 +259,8 @@ public final class AirwireAppIPCServer {
     public func pushLiveConfig(_ config: AirwireConfig) {
         queue.async { [weak self] in
             guard let self = self, self.fd >= 0 else { return }
-            let msg = AirwireIPCMessage(kind: .config, token: self.sharedSecret, config: config)
+            var msg = AirwireIPCMessage(kind: .config, config: config)
+            msg.sign(with: self.sharedSecret)
             sendLoopbackMessage(msg, via: self.fd, toPort: self.extPort)
         }
     }
@@ -217,7 +268,8 @@ public final class AirwireAppIPCServer {
     public func sendStop() {
         queue.async { [weak self] in
             guard let self = self, self.fd >= 0 else { return }
-            let msg = AirwireIPCMessage(kind: .stop, token: self.sharedSecret)
+            var msg = AirwireIPCMessage(kind: .stop)
+            msg.sign(with: self.sharedSecret)
             sendLoopbackMessage(msg, via: self.fd, toPort: self.extPort)
         }
     }
@@ -225,7 +277,7 @@ public final class AirwireAppIPCServer {
     private func isAuthorized(msg: AirwireIPCMessage, sender: sockaddr_in) -> Bool {
         guard sender.sin_addr.s_addr == loopbackAddrNetworkOrder else { return false }
         if let secret = sharedSecret {
-            return msg.token == secret
+            return msg.verify(with: secret)
         }
         // Fallback when no shared App Group exists (TrollStore system app): only accept from extPort.
         return UInt16(bigEndian: sender.sin_port) == extPort
@@ -251,7 +303,8 @@ public final class AirwireAppIPCServer {
             switch msg.kind {
             case .getConfig:
                 if let cfg = configProvider?() {
-                    let reply = AirwireIPCMessage(kind: .config, token: sharedSecret, config: cfg)
+                    var reply = AirwireIPCMessage(kind: .config, config: cfg)
+                    reply.sign(with: sharedSecret)
                     let replyPort = UInt16(bigEndian: senderAddr.sin_port)
                     sendLoopbackMessage(reply, via: fd, toPort: replyPort > 0 ? replyPort : extPort)
                 }
@@ -300,7 +353,7 @@ public final class AirwireExtensionIPCClient {
             return false
         }
         if let secret = sharedSecret {
-            return msg.token == secret
+            return msg.verify(with: secret)
         }
         return true
     }
@@ -314,7 +367,8 @@ public final class AirwireExtensionIPCClient {
         }
         guard fd >= 0 else { return nil }
 
-        let request = AirwireIPCMessage(kind: .getConfig, token: sharedSecret)
+        var request = AirwireIPCMessage(kind: .getConfig)
+        request.sign(with: sharedSecret)
         sendLoopbackMessage(request, via: fd, toPort: appPort)
 
         let deadline = Date().timeIntervalSince1970 + Double(timeoutMs) / 1000.0
@@ -352,7 +406,8 @@ public final class AirwireExtensionIPCClient {
     public func requestConfigRefresh() {
         queue.async { [weak self] in
             guard let self = self, self.fd >= 0 else { return }
-            let request = AirwireIPCMessage(kind: .getConfig, token: self.sharedSecret)
+            var request = AirwireIPCMessage(kind: .getConfig)
+            request.sign(with: self.sharedSecret)
             sendLoopbackMessage(request, via: self.fd, toPort: self.appPort)
         }
     }
@@ -380,13 +435,15 @@ public final class AirwireExtensionIPCClient {
 
     public func sendStats(_ stats: AirwireLiveStats) {
         guard fd >= 0 else { return }
-        let msg = AirwireIPCMessage(kind: .stats, token: sharedSecret, stats: stats)
+        var msg = AirwireIPCMessage(kind: .stats, stats: stats)
+        msg.sign(with: sharedSecret)
         sendLoopbackMessage(msg, via: fd, toPort: appPort)
     }
 
     public func sendLog(_ entry: AirwireLogEntry) {
         guard fd >= 0 else { return }
-        let msg = AirwireIPCMessage(kind: .log, token: sharedSecret, log: entry)
+        var msg = AirwireIPCMessage(kind: .log, log: entry)
+        msg.sign(with: sharedSecret)
         sendLoopbackMessage(msg, via: fd, toPort: appPort)
     }
 
