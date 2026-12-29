@@ -5,6 +5,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var session: AirwireSenderSession?
     private let stopNotifier = AirwireDarwinNotifier()
     private let ipcClient = AirwireExtensionIPCClient()
+    private let teardownLock = NSLock()
+    private var isTornDown = false
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         // Forward extension logs back to the main app over localhost UDP IPC (critical on
@@ -74,20 +76,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastResumed() {
-        if let liveConfig = ipcClient.fetchConfigFromApp(timeoutMs: 150) {
-            session?.updateLiveConfig(liveConfig)
-        } else {
+        // Ask the Main App for a fresh config asynchronously over the active IPC listener
+        // (avoids racing with DispatchSourceRead or overwriting live settings with defaults).
+        ipcClient.requestConfigRefresh()
+        if AirwireSharedContainer.containerURL != nil {
             session?.reloadLiveSettings()
         }
         AirwireSharedLogger.shared.log(.info, "System Audio broadcast resumed")
     }
 
     override func broadcastFinished() {
-        stopNotifier.removeAll()
-        session?.stop()
-        session = nil
-        AirwireSharedLogger.shared.onLogEntry = nil
-        ipcClient.stop()
+        _ = performTeardown()
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -105,16 +104,30 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     private func handleAuthorizedStop() {
-        stopNotifier.removeAll()
-        session?.stop()
-        session = nil
-        AirwireSharedLogger.shared.onLogEntry = nil
-        ipcClient.stop()
+        guard performTeardown() else { return }
         let err = NSError(
             domain: AirwireConstants.broadcastExtensionBundleID,
             code: 0,
             userInfo: [NSLocalizedDescriptionKey: "Airwire broadcast stopped from app."]
         )
         finishBroadcastWithError(err)
+    }
+
+    private func performTeardown() -> Bool {
+        teardownLock.lock()
+        if isTornDown {
+            teardownLock.unlock()
+            return false
+        }
+        isTornDown = true
+        let activeSession = session
+        session = nil
+        teardownLock.unlock()
+
+        stopNotifier.removeAll()
+        activeSession?.stop()
+        AirwireSharedLogger.shared.onLogEntry = nil
+        ipcClient.stop()
+        return true
     }
 }
