@@ -158,14 +158,13 @@ final class StreamViewModel: ObservableObject {
 
     /// Triggers iOS's Local Network permission prompt while the main app is in the foreground,
     /// so a ReplayKit broadcast started later from Control Center is not silently blocked by iOS.
+    /// Uses mDNS multicast (224.0.0.251:5353) rather than the receiver port so an active
+    /// unpaced Airwire receiver is never disturbed by a probe datagram.
     private func preflightLocalNetworkPermission() {
-        let targetHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hostToProbe = targetHost.isEmpty ? "224.0.0.251" : targetHost
-        let portToProbe = config.port
         DispatchQueue.global(qos: .utility).async {
             let probe = AirwireUDPClient()
-            if (try? probe.connect(host: hostToProbe, port: portToProbe, wifiQoSVoicePriority: false)) != nil {
-                _ = try? probe.send([])
+            if (try? probe.connect(host: "224.0.0.251", port: 5353, wifiQoSVoicePriority: false)) != nil {
+                _ = try? probe.send([0x00])
                 probe.close()
             }
         }

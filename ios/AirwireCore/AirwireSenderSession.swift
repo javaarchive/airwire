@@ -30,6 +30,9 @@ public final class AirwireSenderSession {
     private var sendErrors: UInt64 = 0
     private var encodeErrors: UInt64 = 0
     private var lastError: String?
+    private var cachedLevelLeft: Float = 0
+    private var cachedLevelRight: Float = 0
+    private var cachedInputFormatDescription: String = ""
 
     private var windowStartTime: TimeInterval = Date().timeIntervalSince1970
     private var windowPackets: UInt64 = 0
@@ -135,6 +138,7 @@ public final class AirwireSenderSession {
         ) { [weak self] frame in
             self?.encodeAndSend(frame: frame)
         }
+        syncAccumulatorTelemetry()
         publishStats(force: false)
     }
 
@@ -171,6 +175,7 @@ public final class AirwireSenderSession {
         ) { [weak self] frame in
             self?.encodeAndSend(frame: frame)
         }
+        syncAccumulatorTelemetry()
         publishStats(force: false)
     }
 
@@ -276,6 +281,17 @@ public final class AirwireSenderSession {
         snapshot.save()
     }
 
+    private func syncAccumulatorTelemetry() {
+        let lvlL = accumulator.levelLeft
+        let lvlR = accumulator.levelRight
+        let fmt = accumulator.lastInputFormatDescription
+        lock.lock()
+        cachedLevelLeft = lvlL
+        cachedLevelRight = lvlR
+        cachedInputFormatDescription = fmt
+        lock.unlock()
+    }
+
     private func buildStatsSnapshot(isStreaming: Bool) -> AirwireLiveStats {
         let now = Date().timeIntervalSince1970
         lock.lock()
@@ -297,9 +313,9 @@ public final class AirwireSenderSession {
             encodeErrors: encodeErrors,
             packetsPerSecond: pps,
             kbps: kbps,
-            levelLeft: accumulator.levelLeft,
-            levelRight: accumulator.levelRight,
-            inputFormatDescription: accumulator.lastInputFormatDescription,
+            levelLeft: cachedLevelLeft,
+            levelRight: cachedLevelRight,
+            inputFormatDescription: cachedInputFormatDescription,
             lastError: lastError,
             updatedAt: now
         )
