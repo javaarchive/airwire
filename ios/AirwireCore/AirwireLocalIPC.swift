@@ -121,23 +121,32 @@ public struct AirwireIPCMessage: Codable {
         self.log = log
     }
 
-    public static func computeMAC(kind: Kind, nonce: String, secret: String) -> String {
+    private func canonicalPayloadForMAC() -> Data? {
+        var unsigned = self
+        unsigned.mac = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(unsigned)
+    }
+
+    public func computeMAC(secret: String) -> String? {
+        guard let payload = canonicalPayloadForMAC() else { return nil }
         let key = SymmetricKey(data: Data(secret.utf8))
-        let payload = Data("\(kind.rawValue):\(nonce)".utf8)
         let code = HMAC<SHA256>.authenticationCode(for: payload, using: key)
         return code.map { String(format: "%02x", $0) }.joined()
     }
 
     public mutating func sign(with secret: String?) {
         guard let secret = secret else { return }
-        let n = UUID().uuidString
-        self.nonce = n
-        self.mac = Self.computeMAC(kind: kind, nonce: n, secret: secret)
+        self.nonce = UUID().uuidString
+        self.mac = computeMAC(secret: secret)
     }
 
     public func verify(with secret: String) -> Bool {
-        guard let n = nonce, let m = mac, !n.isEmpty, !m.isEmpty else { return false }
-        let expected = Self.computeMAC(kind: kind, nonce: n, secret: secret)
+        guard let n = nonce, let m = mac, !n.isEmpty, !m.isEmpty,
+              let expected = computeMAC(secret: secret) else {
+            return false
+        }
         return m == expected
     }
 }
