@@ -77,7 +77,7 @@ final class StreamViewModel: ObservableObject {
     }
 
     var isBroadcastActive: Bool {
-        (stats.isFreshlyActive && stats.sourceName == "System Audio") || (isScreenCaptured && !isMicStreaming)
+        stats.isFreshlyActive && stats.sourceName == "System Audio"
     }
 
     var isAnyStreamActive: Bool {
