@@ -39,12 +39,18 @@ public final class AirwireSenderSession {
     private var windowBytes: UInt64 = 0
     private var lastStatsPublishTime: TimeInterval = 0
     private var lastVerboseLogTime: TimeInterval = 0
+    public var onStatsPublished: ((AirwireLiveStats) -> Void)?
 
-    public init(config: AirwireConfig, sourceName: String) throws {
+    public init(
+        config: AirwireConfig,
+        sourceName: String,
+        onStatsPublished: ((AirwireLiveStats) -> Void)? = nil
+    ) throws {
         var sanitized = config
         sanitized.sanitize()
         self.config = sanitized
         self.sourceName = sourceName
+        self.onStatsPublished = onStatsPublished
         self.encoder = try AirwireEncoderFactory.makeEncoder(for: sanitized)
         self.packetizer = AirwirePacketizer(initialCapacity: sanitized.pcmPayloadBytes + 64)
         self.udpClient = AirwireUDPClient()
@@ -208,6 +214,7 @@ public final class AirwireSenderSession {
         finalStats.packetsPerSecond = 0
         finalStats.kbps = 0
         finalStats.save()
+        onStatsPublished?(finalStats)
 
         AirwireSharedLogger.shared.log(.info, "Stopped \(sourceName) (sent \(totalPackets) packets)")
     }
@@ -279,6 +286,7 @@ public final class AirwireSenderSession {
         lastStatsPublishTime = now
         let snapshot = buildStatsSnapshot(isStreaming: isRunning)
         snapshot.save()
+        onStatsPublished?(snapshot)
     }
 
     private func syncAccumulatorTelemetry() {

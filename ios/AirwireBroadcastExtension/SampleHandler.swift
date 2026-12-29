@@ -4,28 +4,59 @@ import CoreMedia
 final class SampleHandler: RPBroadcastSampleHandler {
     private var session: AirwireSenderSession?
     private let stopNotifier = AirwireDarwinNotifier()
+    private let ipcClient = AirwireExtensionIPCClient()
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-        let config = AirwireConfig.load()
+        // Forward extension logs back to the main app over localhost UDP IPC (critical on
+        // TrollStore system apps where App Group containers may not be shared).
+        AirwireSharedLogger.shared.onLogEntry = { [weak self] entry in
+            self?.ipcClient.sendLog(entry)
+        }
+
+        // Prefer live config fetched directly from the Main App over 127.0.0.1 UDP;
+        // fall back to App Group JSON file / UserDefaults if the app is suspended.
+        let config: AirwireConfig
+        if let liveConfig = ipcClient.fetchConfigFromApp(timeoutMs: 350) {
+            config = liveConfig
+            AirwireSharedLogger.shared.log(.info, "Loaded config via localhost IPC (\(liveConfig.host):\(liveConfig.port))")
+        } else {
+            config = AirwireConfig.load()
+            let containerNote = AirwireSharedContainer.containerURL != nil ? "App Group file" : "local defaults"
+            AirwireSharedLogger.shared.log(.info, "Loaded config via \(containerNote) (\(config.host):\(config.port))")
+        }
+
         do {
-            session = try AirwireSenderSession(config: config, sourceName: "System Audio")
+            let sender = try AirwireSenderSession(
+                config: config,
+                sourceName: "System Audio",
+                onStatsPublished: { [weak self] stats in
+                    self?.ipcClient.sendStats(stats)
+                }
+            )
+            self.session = sender
+
+            ipcClient.startListening(
+                onConfig: { [weak self] updated in
+                    self?.session?.updateLiveConfig(updated)
+                },
+                onStop: { [weak self] in
+                    self?.handleAuthorizedStop()
+                }
+            )
+
             stopNotifier.observe(name: AirwireConstants.broadcastStopNotification) { [weak self] in
                 guard let self = self else { return }
-                let defaults = AirwireConstants.sharedDefaults
-                let requestedAt = defaults.double(forKey: AirwireConstants.stopRequestedAtDefaultsKey)
-                let age = Date().timeIntervalSince1970 - requestedAt
+                let now = Date().timeIntervalSince1970
+                let fileRequestedAt = AirwireSharedContainer.readJSON(TimeInterval.self, filename: "stop_request.json") ?? 0
+                let defaultsRequestedAt = AirwireConstants.sharedDefaults.double(forKey: AirwireConstants.stopRequestedAtDefaultsKey)
+                let requestedAt = max(fileRequestedAt, defaultsRequestedAt)
+                let age = now - requestedAt
                 guard requestedAt > 0, age >= 0, age <= 5.0 else {
                     return
                 }
-                defaults.removeObject(forKey: AirwireConstants.stopRequestedAtDefaultsKey)
-                self.session?.stop()
-                self.session = nil
-                let err = NSError(
-                    domain: AirwireConstants.broadcastExtensionBundleID,
-                    code: 0,
-                    userInfo: [NSLocalizedDescriptionKey: "Airwire broadcast stopped from app."]
-                )
-                self.finishBroadcastWithError(err)
+                AirwireSharedContainer.removeFile("stop_request.json")
+                AirwireConstants.sharedDefaults.removeObject(forKey: AirwireConstants.stopRequestedAtDefaultsKey)
+                self.handleAuthorizedStop()
             }
         } catch {
             AirwireSharedLogger.shared.log(.error, "Broadcast start failed: \(error.localizedDescription)")
@@ -43,7 +74,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastResumed() {
-        session?.reloadLiveSettings()
+        if let liveConfig = ipcClient.fetchConfigFromApp(timeoutMs: 150) {
+            session?.updateLiveConfig(liveConfig)
+        } else {
+            session?.reloadLiveSettings()
+        }
         AirwireSharedLogger.shared.log(.info, "System Audio broadcast resumed")
     }
 
@@ -51,6 +86,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         stopNotifier.removeAll()
         session?.stop()
         session = nil
+        AirwireSharedLogger.shared.onLogEntry = nil
+        ipcClient.stop()
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -65,5 +102,19 @@ final class SampleHandler: RPBroadcastSampleHandler {
         @unknown default:
             return
         }
+    }
+
+    private func handleAuthorizedStop() {
+        stopNotifier.removeAll()
+        session?.stop()
+        session = nil
+        AirwireSharedLogger.shared.onLogEntry = nil
+        ipcClient.stop()
+        let err = NSError(
+            domain: AirwireConstants.broadcastExtensionBundleID,
+            code: 0,
+            userInfo: [NSLocalizedDescriptionKey: "Airwire broadcast stopped from app."]
+        )
+        finishBroadcastWithError(err)
     }
 }

@@ -15,6 +15,10 @@ final class StreamViewModel: ObservableObject {
                     return
                 }
                 config.save(notify: true)
+                configLock.lock()
+                configSnapshot = config
+                configLock.unlock()
+                ipcServer.pushLiveConfig(config)
                 micEngine.updateLiveConfig(config)
                 applyIdleTimer()
             }
@@ -31,13 +35,21 @@ final class StreamViewModel: ObservableObject {
     @Published var logs: [AirwireLogEntry] = []
     @Published var availableMicInputs: [AudioInputDeviceOption] = []
     @Published var isMicStreaming: Bool = false
+    @Published var isScreenCaptured: Bool = UIScreen.main.isCaptured
     @Published var errorMessage: String?
 
     private let micEngine = MicrophoneCaptureEngine()
+    private let ipcServer = AirwireAppIPCServer()
+    private let configLock = NSLock()
+    private var configSnapshot: AirwireConfig = AirwireConfig()
     private var pollTimer: Timer?
+    private var captureObserver: NSObjectProtocol?
+    private var lastIPCStatsAt: TimeInterval = 0
 
     init() {
-        self.config = AirwireConfig.load()
+        let initialConfig = AirwireConfig.load()
+        self.config = initialConfig
+        self.configSnapshot = initialConfig
         self.savedTargets = AirwireTargetStore.load()
         self.stats = AirwireLiveStats.load()
         self.logs = AirwireSharedLogger.shared.load()
@@ -50,16 +62,22 @@ final class StreamViewModel: ObservableObject {
             }
         }
         applyIdleTimer()
+        startIPCServer()
+        observeScreenCapture()
         startPolling()
         preflightLocalNetworkPermission()
     }
 
     deinit {
         pollTimer?.invalidate()
+        ipcServer.stop()
+        if let obs = captureObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     var isBroadcastActive: Bool {
-        stats.isFreshlyActive && stats.sourceName == "System Audio"
+        (stats.isFreshlyActive && stats.sourceName == "System Audio") || (isScreenCaptured && !isMicStreaming)
     }
 
     var isAnyStreamActive: Bool {
@@ -148,12 +166,50 @@ final class StreamViewModel: ObservableObject {
     }
 
     func requestStopBroadcast() {
+        let now = Date().timeIntervalSince1970
+        AirwireSharedContainer.writeJSON(now, filename: "stop_request.json")
         let defaults = AirwireConstants.sharedDefaults
-        defaults.set(Date().timeIntervalSince1970, forKey: AirwireConstants.stopRequestedAtDefaultsKey)
-        defaults.synchronize()
+        defaults.set(now, forKey: AirwireConstants.stopRequestedAtDefaultsKey)
         AirwireDarwinNotifier.post(name: AirwireConstants.broadcastStopNotification)
+        ipcServer.sendStop()
         AirwireSharedLogger.shared.log(.info, "Requested System Audio broadcast stop")
         refreshSharedState()
+    }
+
+    private func startIPCServer() {
+        ipcServer.configProvider = { [weak self] in
+            guard let self = self else { return AirwireConfig.load() }
+            self.configLock.lock()
+            let snapshot = self.configSnapshot
+            self.configLock.unlock()
+            return snapshot
+        }
+        ipcServer.onStats = { [weak self] incoming in
+            Task { @MainActor in
+                self?.lastIPCStatsAt = Date().timeIntervalSince1970
+                self?.stats = incoming
+            }
+        }
+        ipcServer.onLog = { [weak self] entry in
+            AirwireSharedLogger.shared.appendRemote(entry)
+            Task { @MainActor in
+                self?.logs = AirwireSharedLogger.shared.load()
+            }
+        }
+        ipcServer.start()
+    }
+
+    private func observeScreenCapture() {
+        isScreenCaptured = UIScreen.main.isCaptured
+        captureObserver = NotificationCenter.default.addObserver(
+            forName: UIScreen.capturedDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isScreenCaptured = UIScreen.main.isCaptured
+            }
+        }
     }
 
     /// Triggers iOS's Local Network permission prompt while the main app is in the foreground,
@@ -196,9 +252,13 @@ final class StreamViewModel: ObservableObject {
     }
 
     func refreshSharedState() {
-        let latestStats = AirwireLiveStats.load()
-        if latestStats != stats {
-            stats = latestStats
+        // Don't overwrite fresher stats received directly over localhost UDP IPC
+        let now = Date().timeIntervalSince1970
+        if now - lastIPCStatsAt >= 2.0 {
+            let latestStats = AirwireLiveStats.load()
+            if latestStats != stats {
+                stats = latestStats
+            }
         }
         let latestLogs = AirwireSharedLogger.shared.load()
         if latestLogs.count != logs.count || latestLogs.last?.id != logs.last?.id {

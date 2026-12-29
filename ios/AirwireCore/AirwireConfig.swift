@@ -340,20 +340,34 @@ public struct AirwireConfig: Codable, Equatable {
     }
 
     public static func load(from defaults: UserDefaults = AirwireConstants.sharedDefaults) -> AirwireConfig {
-        guard let data = defaults.data(forKey: AirwireConstants.configDefaultsKey),
-              var decoded = try? JSONDecoder().decode(AirwireConfig.self, from: data) else {
-            return AirwireConfig()
+        // Prefer direct App Group JSON file (bypasses cfprefsd on TrollStore)
+        if var fileCfg = AirwireSharedContainer.readJSON(AirwireConfig.self, filename: "config.json") {
+            fileCfg.sanitize()
+            return fileCfg
         }
-        decoded.sanitize()
-        return decoded
+        if let data = defaults.data(forKey: AirwireConstants.configDefaultsKey),
+           var decoded = try? JSONDecoder().decode(AirwireConfig.self, from: data) {
+            decoded.sanitize()
+            return decoded
+        }
+        if defaults != UserDefaults.standard,
+           let data = UserDefaults.standard.data(forKey: AirwireConstants.configDefaultsKey),
+           var decoded = try? JSONDecoder().decode(AirwireConfig.self, from: data) {
+            decoded.sanitize()
+            return decoded
+        }
+        return AirwireConfig()
     }
 
     public func save(to defaults: UserDefaults = AirwireConstants.sharedDefaults, notify: Bool = true) {
         var copy = self
         copy.sanitize()
+        AirwireSharedContainer.writeJSON(copy, filename: "config.json")
         if let data = try? JSONEncoder().encode(copy) {
             defaults.set(data, forKey: AirwireConstants.configDefaultsKey)
-            defaults.synchronize()
+            if defaults != UserDefaults.standard {
+                UserDefaults.standard.set(data, forKey: AirwireConstants.configDefaultsKey)
+            }
         }
         if notify {
             AirwireDarwinNotifier.post(name: AirwireConstants.configChangedNotification)

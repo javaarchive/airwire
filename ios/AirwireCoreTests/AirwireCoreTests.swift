@@ -269,4 +269,58 @@ final class AirwireCoreTests: XCTestCase {
         XCTAssertEqual(n, pkt.count)
         XCTAssertEqual(Array(recvBuf[0..<n]), pkt)
     }
+
+    func testLocalIPCConfigStatsLogAndAuthenticatedStop() {
+        let appPort: UInt16 = 49310
+        let extPort: UInt16 = 49311
+
+        var expectedConfig = AirwireConfig()
+        expectedConfig.host = "192.168.68.106"
+        expectedConfig.port = 6969
+        expectedConfig.codec = .opus
+        expectedConfig.packetPacing = true
+
+        let statsExpectation = expectation(description: "Receive stats over localhost IPC")
+        let logExpectation = expectation(description: "Receive log over localhost IPC")
+        let stopExpectation = expectation(description: "Receive authenticated stop over localhost IPC")
+
+        let server = AirwireAppIPCServer(appPort: appPort, extPort: extPort)
+        server.configProvider = { expectedConfig }
+        server.onStats = { stats in
+            if stats.isStreaming && stats.packetsSent == 42 {
+                statsExpectation.fulfill()
+            }
+        }
+        server.onLog = { entry in
+            if entry.message == "IPC test log" {
+                logExpectation.fulfill()
+            }
+        }
+        server.start()
+        defer { server.stop() }
+
+        let client = AirwireExtensionIPCClient(appPort: appPort, extPort: extPort)
+        defer { client.stop() }
+
+        let fetched = client.fetchConfigFromApp(timeoutMs: 500)
+        XCTAssertNotNil(fetched)
+        XCTAssertEqual(fetched?.host, "192.168.68.106")
+        XCTAssertEqual(fetched?.port, 6969)
+        XCTAssertEqual(fetched?.codec, .opus)
+        XCTAssertEqual(fetched?.packetPacing, true)
+
+        client.startListening(
+            onConfig: { _ in },
+            onStop: { stopExpectation.fulfill() }
+        )
+
+        var stats = AirwireLiveStats()
+        stats.isStreaming = true
+        stats.packetsSent = 42
+        client.sendStats(stats)
+        client.sendLog(AirwireLogEntry(level: .info, message: "IPC test log"))
+        server.sendStop()
+
+        wait(for: [statsExpectation, logExpectation, stopExpectation], timeout: 2.0)
+    }
 }

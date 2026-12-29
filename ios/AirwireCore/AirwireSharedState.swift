@@ -54,6 +54,9 @@ public struct AirwireLiveStats: Codable, Equatable {
     }
 
     public static func load(from defaults: UserDefaults = AirwireConstants.sharedDefaults) -> AirwireLiveStats {
+        if let fileStats = AirwireSharedContainer.readJSON(AirwireLiveStats.self, filename: "stats.json") {
+            return fileStats
+        }
         guard let data = defaults.data(forKey: AirwireConstants.statsDefaultsKey),
               let decoded = try? JSONDecoder().decode(AirwireLiveStats.self, from: data) else {
             return AirwireLiveStats()
@@ -62,6 +65,7 @@ public struct AirwireLiveStats: Codable, Equatable {
     }
 
     public func save(to defaults: UserDefaults = AirwireConstants.sharedDefaults) {
+        AirwireSharedContainer.writeJSON(self, filename: "stats.json")
         if let data = try? JSONEncoder().encode(self) {
             defaults.set(data, forKey: AirwireConstants.statsDefaultsKey)
         }
@@ -92,21 +96,36 @@ public final class AirwireSharedLogger {
     public static let shared = AirwireSharedLogger()
     private let lock = NSLock()
     private let maxEntries = 200
+    public var onLogEntry: ((AirwireLogEntry) -> Void)?
 
     private init() {}
 
     public func log(_ level: AirwireLogEntry.Level, _ message: String) {
+        let entry = AirwireLogEntry(level: level, message: message)
+        append(entry, forward: true)
+    }
+
+    public func appendRemote(_ entry: AirwireLogEntry) {
+        append(entry, forward: false)
+    }
+
+    private func append(_ entry: AirwireLogEntry, forward: Bool) {
         lock.lock()
-        defer { lock.unlock() }
         let defaults = AirwireConstants.sharedDefaults
         var entries = loadUnlocked(from: defaults)
-        entries.append(AirwireLogEntry(level: level, message: message))
-        if entries.count > maxEntries {
-            entries.removeFirst(entries.count - maxEntries)
+        if !entries.contains(where: { $0.id == entry.id }) {
+            entries.append(entry)
+            if entries.count > maxEntries {
+                entries.removeFirst(entries.count - maxEntries)
+            }
+            AirwireSharedContainer.writeJSON(entries, filename: "logs.json")
+            if let data = try? JSONEncoder().encode(entries) {
+                defaults.set(data, forKey: AirwireConstants.logsDefaultsKey)
+            }
         }
-        if let data = try? JSONEncoder().encode(entries) {
-            defaults.set(data, forKey: AirwireConstants.logsDefaultsKey)
-        }
+        let callback = forward ? onLogEntry : nil
+        lock.unlock()
+        callback?(entry)
     }
 
     public func load() -> [AirwireLogEntry] {
@@ -118,10 +137,14 @@ public final class AirwireSharedLogger {
     public func clear() {
         lock.lock()
         defer { lock.unlock() }
+        AirwireSharedContainer.removeFile("logs.json")
         AirwireConstants.sharedDefaults.removeObject(forKey: AirwireConstants.logsDefaultsKey)
     }
 
     private func loadUnlocked(from defaults: UserDefaults) -> [AirwireLogEntry] {
+        if let fileEntries = AirwireSharedContainer.readJSON([AirwireLogEntry].self, filename: "logs.json") {
+            return fileEntries
+        }
         guard let data = defaults.data(forKey: AirwireConstants.logsDefaultsKey),
               let entries = try? JSONDecoder().decode([AirwireLogEntry].self, from: data) else {
             return []
