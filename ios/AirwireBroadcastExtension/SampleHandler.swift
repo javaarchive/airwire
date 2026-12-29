@@ -11,6 +11,13 @@ final class SampleHandler: RPBroadcastSampleHandler {
             session = try AirwireSenderSession(config: config, sourceName: "System Audio")
             stopNotifier.observe(name: AirwireConstants.broadcastStopNotification) { [weak self] in
                 guard let self = self else { return }
+                let defaults = AirwireConstants.sharedDefaults
+                let requestedAt = defaults.double(forKey: AirwireConstants.stopRequestedAtDefaultsKey)
+                let age = Date().timeIntervalSince1970 - requestedAt
+                guard requestedAt > 0, age >= 0, age <= 5.0 else {
+                    return
+                }
+                defaults.removeObject(forKey: AirwireConstants.stopRequestedAtDefaultsKey)
                 self.session?.stop()
                 self.session = nil
                 let err = NSError(

@@ -205,9 +205,17 @@ final class AirwireCoreTests: XCTestCase {
 
         XCTAssertEqual(cfg.sampleRate, 48000)
         XCTAssertEqual(cfg.frameSize, 480)
+        // Must NOT include --fec on receiver (src/opus.rs decode_float treats fec=true as loss concealment)
         XCTAssertEqual(
             cfg.matchingReceiverCommand,
-            "airwire recieve --addr \"0.0.0.0:6969\" --codec opus --fec --packet-pacing"
+            "airwire recieve --addr \"0.0.0.0:6969\" --codec opus --packet-pacing"
+        )
+
+        // IPv6 target should bind [::] on receiver
+        cfg.host = "fe80::1"
+        XCTAssertEqual(
+            cfg.matchingReceiverCommand,
+            "airwire recieve --addr \"[::]:6969\" --codec opus --packet-pacing"
         )
     }
 

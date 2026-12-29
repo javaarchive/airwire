@@ -312,7 +312,7 @@ struct StreamDashboardView: View {
                         Text("Address")
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text("\(viewModel.config.host):\(viewModel.config.port)")
+                        Text("\(viewModel.config.host):\(String(viewModel.config.port))")
                             .font(.system(.body, design: .monospaced))
                     }
                 }

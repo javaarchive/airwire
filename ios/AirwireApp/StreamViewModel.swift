@@ -42,8 +42,16 @@ final class StreamViewModel: ObservableObject {
         self.stats = AirwireLiveStats.load()
         self.logs = AirwireSharedLogger.shared.load()
         self.availableMicInputs = MicrophoneCaptureEngine.availableInputs()
+        self.micEngine.onUnexpectedStop = { [weak self] reason in
+            Task { @MainActor in
+                self?.isMicStreaming = false
+                self?.errorMessage = reason
+                self?.refreshSharedState()
+            }
+        }
         applyIdleTimer()
         startPolling()
+        preflightLocalNetworkPermission()
     }
 
     deinit {
@@ -140,9 +148,27 @@ final class StreamViewModel: ObservableObject {
     }
 
     func requestStopBroadcast() {
+        let defaults = AirwireConstants.sharedDefaults
+        defaults.set(Date().timeIntervalSince1970, forKey: AirwireConstants.stopRequestedAtDefaultsKey)
+        defaults.synchronize()
         AirwireDarwinNotifier.post(name: AirwireConstants.broadcastStopNotification)
         AirwireSharedLogger.shared.log(.info, "Requested System Audio broadcast stop")
         refreshSharedState()
+    }
+
+    /// Triggers iOS's Local Network permission prompt while the main app is in the foreground,
+    /// so a ReplayKit broadcast started later from Control Center is not silently blocked by iOS.
+    private func preflightLocalNetworkPermission() {
+        let targetHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostToProbe = targetHost.isEmpty ? "224.0.0.251" : targetHost
+        let portToProbe = config.port
+        DispatchQueue.global(qos: .utility).async {
+            let probe = AirwireUDPClient()
+            if (try? probe.connect(host: hostToProbe, port: portToProbe, wifiQoSVoicePriority: false)) != nil {
+                _ = try? probe.send([])
+                probe.close()
+            }
+        }
     }
 
     func clearLogs() {

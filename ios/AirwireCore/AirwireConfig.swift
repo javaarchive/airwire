@@ -10,6 +10,7 @@ public enum AirwireConstants {
     public static let logsDefaultsKey = "airwire.logs.v1"
     public static let configChangedNotification = "com.javaarchive.airwire.configChanged"
     public static let broadcastStopNotification = "com.javaarchive.airwire.stopBroadcast"
+    public static let stopRequestedAtDefaultsKey = "airwire.stopRequestedAt.v1"
 
     /// Uses the App Group container when available (TrollStore / signed installs),
     /// and falls back gracefully to `UserDefaults.standard` (e.g. LiveContainer).
@@ -318,7 +319,8 @@ public struct AirwireConfig: Codable, Equatable {
     /// Generates the exact matching `airwire recieve` command for the receiver host.
     public var matchingReceiverCommand: String {
         var parts: [String] = ["airwire recieve"]
-        parts.append("--addr \"0.0.0.0:\(port)\"")
+        let bindHost = host.contains(":") ? "[::]" : "0.0.0.0"
+        parts.append("--addr \"\(bindHost):\(port)\"")
         if sampleRate != 48000 {
             parts.append("--sample-rate \(sampleRate)")
         }
@@ -330,9 +332,6 @@ public struct AirwireConfig: Codable, Equatable {
         }
         if codec == .opus {
             parts.append("--codec opus")
-            if opusFEC {
-                parts.append("--fec")
-            }
         }
         if packetPacing {
             parts.append("--packet-pacing")

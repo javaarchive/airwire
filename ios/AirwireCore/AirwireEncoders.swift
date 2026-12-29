@@ -91,8 +91,9 @@ public final class AirwireOpusEncoder: AirwireAudioEncoder {
         self.encoder = enc
         self.channels = channels
         self.frameSize = Int32(config.frameSize)
-        // Match Rust airwire's buffer sizing (at least 4000 bytes for any valid Opus packet)
-        self.maxPacketBytes = Int32(max(config.pcmPayloadBytes, 4000))
+        // Match Rust airwire's exact receiver payload buffer limit (frame_size * channels * 2)
+        // so short frames at Max bitrate are never truncated by the receiver.
+        self.maxPacketBytes = Int32(max(config.pcmPayloadBytes, 128))
 
         // Bitrate: matches src/opus.rs exactly
         let bitrateParam: Int32

@@ -8,6 +8,8 @@ import CoreMedia
 public final class AirwireSenderSession {
     public let sourceName: String
     private let lock = NSLock()
+    private let audioLock = NSLock()
+    private let micLock = NSLock()
 
     private var config: AirwireConfig
     private let encoder: AirwireAudioEncoder
@@ -17,6 +19,7 @@ public final class AirwireSenderSession {
     private let micAccumulator: AudioFrameAccumulator
     private let micMixBuffer: AirwireMicMixBuffer
     private let darwinNotifier = AirwireDarwinNotifier()
+    private var heartbeatTimer: DispatchSourceTimer?
 
     private var encodedBuffer: [UInt8]
     private var isRunning: Bool = false
@@ -66,6 +69,16 @@ public final class AirwireSenderSession {
             self?.reloadLiveSettings()
         }
 
+        // Keep shared stats fresh during silence or ReplayKit pauses so the main app
+        // does not prematurely unlock fixed settings while the broadcast is still alive.
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            self?.publishStats(force: true)
+        }
+        timer.resume()
+        self.heartbeatTimer = timer
+
         AirwireSharedLogger.shared.log(
             .info,
             "Started \(sourceName) -> \(sanitized.host):\(sanitized.port) (\(sanitized.codec.rawValue), \(sanitized.sampleRate)Hz, \(sanitized.channels)ch, frame=\(sanitized.frameSize), pacing=\(sanitized.packetPacing), repeat=\(sanitized.repeatPackets))"
@@ -98,6 +111,9 @@ public final class AirwireSenderSession {
     }
 
     public func processAppAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        audioLock.lock()
+        defer { audioLock.unlock() }
+
         lock.lock()
         guard isRunning else {
             lock.unlock()
@@ -123,6 +139,9 @@ public final class AirwireSenderSession {
     }
 
     public func processMicAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        micLock.lock()
+        defer { micLock.unlock() }
+
         lock.lock()
         let active = isRunning && config.broadcastMixMic
         lock.unlock()
@@ -132,6 +151,9 @@ public final class AirwireSenderSession {
     }
 
     public func processMicrophonePCMBuffer(_ pcmBuffer: AVAudioPCMBuffer) {
+        audioLock.lock()
+        defer { audioLock.unlock() }
+
         lock.lock()
         guard isRunning else {
             lock.unlock()
@@ -162,10 +184,18 @@ public final class AirwireSenderSession {
         let totalPackets = packetsSent
         lock.unlock()
 
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
         darwinNotifier.removeAll()
+
+        audioLock.lock()
+        micLock.lock()
         udpClient.close()
         micMixBuffer.clear()
         accumulator.reset()
+        micAccumulator.reset()
+        micLock.unlock()
+        audioLock.unlock()
 
         var finalStats = buildStatsSnapshot(isStreaming: false)
         finalStats.levelLeft = 0
