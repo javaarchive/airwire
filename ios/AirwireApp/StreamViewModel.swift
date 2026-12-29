@@ -162,10 +162,12 @@ final class StreamViewModel: ObservableObject {
     /// unpaced Airwire receiver is never disturbed by a probe datagram.
     private func preflightLocalNetworkPermission() {
         DispatchQueue.global(qos: .utility).async {
-            let probe = AirwireUDPClient()
-            if (try? probe.connect(host: "224.0.0.251", port: 5353, wifiQoSVoicePriority: false)) != nil {
-                _ = try? probe.send([0x00])
-                probe.close()
+            for host in ["224.0.0.251", "ff02::fb"] {
+                let probe = AirwireUDPClient()
+                if (try? probe.connect(host: host, port: 5353, wifiQoSVoicePriority: false)) != nil {
+                    _ = try? probe.send([0x00])
+                    probe.close()
+                }
             }
         }
     }
