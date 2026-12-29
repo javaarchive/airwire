@@ -17,3 +17,9 @@ Cargo.lock
 # Added by cargo
 
 /target
+
+# iOS build artifacts (reproducible via ios/scripts/build_libopus.sh & build_ipa.sh)
+ios/build/
+ios/dist/
+ios/Frameworks/
+ios/Airwire.xcodeproj/

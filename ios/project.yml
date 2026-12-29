@@ -1,0 +1,98 @@
+name: Airwire
+options:
+  bundleIdPrefix: com.javaarchive
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  Airwire:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: AirwireCore
+      - path: AirwireApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.javaarchive.airwire
+        INFOPLIST_FILE: AirwireApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AirwireApp/AirwireApp.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: AirwireCore/COpusBridge/COpusBridge.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/AirwireCore/COpusBridge"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        APPLICATION_EXTENSION_API_ONLY: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+    dependencies:
+      - framework: Frameworks/libopus.xcframework
+        embed: false
+      - target: AirwireBroadcastExtension
+        embed: true
+      - sdk: ReplayKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: AudioToolbox.framework
+
+  AirwireBroadcastExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: AirwireCore
+      - path: AirwireBroadcastExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.javaarchive.airwire.BroadcastExtension
+        INFOPLIST_FILE: AirwireBroadcastExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AirwireBroadcastExtension/AirwireBroadcastExtension.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: AirwireCore/COpusBridge/COpusBridge.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/AirwireCore/COpusBridge"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      - framework: Frameworks/libopus.xcframework
+        embed: false
+      - sdk: ReplayKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: AudioToolbox.framework
+
+  AirwireCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: AirwireCoreTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.javaarchive.airwire.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Airwire.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Airwire"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Airwire
