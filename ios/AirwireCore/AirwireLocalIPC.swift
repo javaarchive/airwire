@@ -1,10 +1,14 @@
 import Foundation
 import Darwin
+import Security
 
 /// Direct file-based App Group container helper (bypasses `cfprefsd`, which can isolate
 /// `UserDefaults(suiteName:)` on TrollStore). Returns `nil` when no App Group container exists
 /// (e.g. TrollStore system apps without a provisioned group container, or LiveContainer).
 public enum AirwireSharedContainer {
+    private static let secretLock = NSLock()
+    private static var cachedSecret: String?
+
     public static var containerURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AirwireConstants.appGroupID)
     }
@@ -32,6 +36,29 @@ public enum AirwireSharedContainer {
     public static func removeFile(_ filename: String) {
         guard let url = fileURL(filename) else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Returns a persistent per-install 256-bit hex secret stored in the App Group container
+    /// when available, or `nil` when no shared container exists (e.g. TrollStore system app).
+    public static func ipcSecret() -> String? {
+        secretLock.lock()
+        defer { secretLock.unlock() }
+        if let existing = cachedSecret {
+            return existing
+        }
+        guard containerURL != nil else { return nil }
+        if let stored = readJSON(String.self, filename: "ipc_secret.json"), !stored.isEmpty {
+            cachedSecret = stored
+            return stored
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return nil
+        }
+        let generated = bytes.map { String(format: "%02x", $0) }.joined()
+        writeJSON(generated, filename: "ipc_secret.json")
+        cachedSecret = generated
+        return generated
     }
 }
 
@@ -70,13 +97,15 @@ public enum AirwireLocalIPCPorts {
     public static let extPort: UInt16 = 49211
 }
 
+private let loopbackAddrNetworkOrder = inet_addr("127.0.0.1")
+
 private func makeLoopbackUDPSocket(bindPort: UInt16) -> Int32 {
     let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
     guard fd >= 0 else { return -1 }
 
     var yes: Int32 = 1
+    // Use SO_REUSEADDR (not SO_REUSEPORT) so another local process cannot co-bind the same port.
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
 
     let flags = fcntl(fd, F_GETFL, 0)
@@ -88,7 +117,7 @@ private func makeLoopbackUDPSocket(bindPort: UInt16) -> Int32 {
     addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     addr.sin_family = sa_family_t(AF_INET)
     addr.sin_port = bindPort.bigEndian
-    addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+    addr.sin_addr = in_addr(s_addr: loopbackAddrNetworkOrder)
 
     let res = withUnsafePointer(to: &addr) { ptr in
         ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
@@ -108,7 +137,7 @@ private func sendLoopbackMessage(_ message: AirwireIPCMessage, via fd: Int32, to
     addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     addr.sin_family = sa_family_t(AF_INET)
     addr.sin_port = port.bigEndian
-    addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+    addr.sin_addr = in_addr(s_addr: loopbackAddrNetworkOrder)
 
     data.withUnsafeBytes { raw in
         guard let base = raw.baseAddress else { return }
@@ -126,10 +155,10 @@ private func sendLoopbackMessage(_ message: AirwireIPCMessage, via fd: Int32, to
 public final class AirwireAppIPCServer {
     private let appPort: UInt16
     private let extPort: UInt16
+    private let sharedSecret: String?
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
     private let queue = DispatchQueue(label: "com.javaarchive.airwire.ipc.app", qos: .utility)
-    public let sessionToken: String = UUID().uuidString
 
     public var configProvider: (() -> AirwireConfig)?
     public var onStats: ((AirwireLiveStats) -> Void)?
@@ -137,10 +166,12 @@ public final class AirwireAppIPCServer {
 
     public init(
         appPort: UInt16 = AirwireLocalIPCPorts.appPort,
-        extPort: UInt16 = AirwireLocalIPCPorts.extPort
+        extPort: UInt16 = AirwireLocalIPCPorts.extPort,
+        sharedSecret: String? = AirwireSharedContainer.ipcSecret()
     ) {
         self.appPort = appPort
         self.extPort = extPort
+        self.sharedSecret = sharedSecret
     }
 
     deinit {
@@ -178,7 +209,7 @@ public final class AirwireAppIPCServer {
     public func pushLiveConfig(_ config: AirwireConfig) {
         queue.async { [weak self] in
             guard let self = self, self.fd >= 0 else { return }
-            let msg = AirwireIPCMessage(kind: .config, token: self.sessionToken, config: config)
+            let msg = AirwireIPCMessage(kind: .config, token: self.sharedSecret, config: config)
             sendLoopbackMessage(msg, via: self.fd, toPort: self.extPort)
         }
     }
@@ -186,9 +217,18 @@ public final class AirwireAppIPCServer {
     public func sendStop() {
         queue.async { [weak self] in
             guard let self = self, self.fd >= 0 else { return }
-            let msg = AirwireIPCMessage(kind: .stop, token: self.sessionToken)
+            let msg = AirwireIPCMessage(kind: .stop, token: self.sharedSecret)
             sendLoopbackMessage(msg, via: self.fd, toPort: self.extPort)
         }
+    }
+
+    private func isAuthorized(msg: AirwireIPCMessage, sender: sockaddr_in) -> Bool {
+        guard sender.sin_addr.s_addr == loopbackAddrNetworkOrder else { return false }
+        if let secret = sharedSecret {
+            return msg.token == secret
+        }
+        // Fallback when no shared App Group exists (TrollStore system app): only accept from extPort.
+        return UInt16(bigEndian: sender.sin_port) == extPort
     }
 
     private func drainIncoming() {
@@ -204,11 +244,14 @@ public final class AirwireAppIPCServer {
             }
             if n <= 0 { break }
             let data = Data(buf[0..<n])
-            guard let msg = try? JSONDecoder().decode(AirwireIPCMessage.self, from: data) else { continue }
+            guard let msg = try? JSONDecoder().decode(AirwireIPCMessage.self, from: data),
+                  isAuthorized(msg: msg, sender: senderAddr) else {
+                continue
+            }
             switch msg.kind {
             case .getConfig:
                 if let cfg = configProvider?() {
-                    let reply = AirwireIPCMessage(kind: .config, token: sessionToken, config: cfg)
+                    let reply = AirwireIPCMessage(kind: .config, token: sharedSecret, config: cfg)
                     let replyPort = UInt16(bigEndian: senderAddr.sin_port)
                     sendLoopbackMessage(reply, via: fd, toPort: replyPort > 0 ? replyPort : extPort)
                 }
@@ -232,36 +275,46 @@ public final class AirwireAppIPCServer {
 public final class AirwireExtensionIPCClient {
     private let appPort: UInt16
     private let extPort: UInt16
+    private let sharedSecret: String?
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
     private let queue = DispatchQueue(label: "com.javaarchive.airwire.ipc.ext", qos: .utility)
-    private var expectedStopToken: String?
 
     public init(
         appPort: UInt16 = AirwireLocalIPCPorts.appPort,
-        extPort: UInt16 = AirwireLocalIPCPorts.extPort
+        extPort: UInt16 = AirwireLocalIPCPorts.extPort,
+        sharedSecret: String? = AirwireSharedContainer.ipcSecret()
     ) {
         self.appPort = appPort
         self.extPort = extPort
+        self.sharedSecret = sharedSecret
     }
 
     deinit {
         stop()
     }
 
-    /// Synchronously requests the latest `AirwireConfig` from the Main App over `127.0.0.1` UDP.
-    /// Returns `nil` if the Main App is not running or does not respond within `timeoutMs`.
+    private func isAuthorized(msg: AirwireIPCMessage, sender: sockaddr_in) -> Bool {
+        guard sender.sin_addr.s_addr == loopbackAddrNetworkOrder,
+              UInt16(bigEndian: sender.sin_port) == appPort else {
+            return false
+        }
+        if let secret = sharedSecret {
+            return msg.token == secret
+        }
+        return true
+    }
+
+    /// Synchronously requests the latest `AirwireConfig` from the Main App over `127.0.0.1` UDP
+    /// before `startListening` is called.
     public func fetchConfigFromApp(timeoutMs: Int = 350) -> AirwireConfig? {
+        guard readSource == nil else { return nil }
         if fd < 0 {
             fd = makeLoopbackUDPSocket(bindPort: extPort)
-            if fd < 0 {
-                // Fall back to ephemeral port if extPort is temporarily busy
-                fd = makeLoopbackUDPSocket(bindPort: 0)
-            }
         }
         guard fd >= 0 else { return nil }
 
-        let request = AirwireIPCMessage(kind: .getConfig)
+        let request = AirwireIPCMessage(kind: .getConfig, token: sharedSecret)
         sendLoopbackMessage(request, via: fd, toPort: appPort)
 
         let deadline = Date().timeIntervalSince1970 + Double(timeoutMs) / 1000.0
@@ -272,15 +325,19 @@ public final class AirwireExtensionIPCClient {
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let ready = Darwin.poll(&pfd, 1, 40)
             if ready > 0 && (pfd.revents & Int16(POLLIN)) != 0 {
-                let n = Darwin.recv(fd, &buf, buf.count, 0)
+                var senderAddr = sockaddr_in()
+                var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let n: ssize_t = withUnsafeMutablePointer(to: &senderAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        Darwin.recvfrom(fd, &buf, buf.count, 0, sa, &senderLen)
+                    }
+                }
                 if n > 0,
                    let msg = try? JSONDecoder().decode(AirwireIPCMessage.self, from: Data(buf[0..<n])),
+                   isAuthorized(msg: msg, sender: senderAddr),
                    msg.kind == .config,
                    var cfg = msg.config {
                     cfg.sanitize()
-                    if let tok = msg.token {
-                        self.expectedStopToken = tok
-                    }
                     return cfg
                 }
             } else if !retried && (deadline - Date().timeIntervalSince1970) < Double(timeoutMs) / 2000.0 {
@@ -289,6 +346,15 @@ public final class AirwireExtensionIPCClient {
             }
         }
         return nil
+    }
+
+    /// Asynchronously asks the Main App for a fresh `AirwireConfig` while `startListening` is active.
+    public func requestConfigRefresh() {
+        queue.async { [weak self] in
+            guard let self = self, self.fd >= 0 else { return }
+            let request = AirwireIPCMessage(kind: .getConfig, token: self.sharedSecret)
+            sendLoopbackMessage(request, via: self.fd, toPort: self.appPort)
+        }
     }
 
     public func startListening(
@@ -314,13 +380,13 @@ public final class AirwireExtensionIPCClient {
 
     public func sendStats(_ stats: AirwireLiveStats) {
         guard fd >= 0 else { return }
-        let msg = AirwireIPCMessage(kind: .stats, stats: stats)
+        let msg = AirwireIPCMessage(kind: .stats, token: sharedSecret, stats: stats)
         sendLoopbackMessage(msg, via: fd, toPort: appPort)
     }
 
     public func sendLog(_ entry: AirwireLogEntry) {
         guard fd >= 0 else { return }
-        let msg = AirwireIPCMessage(kind: .log, log: entry)
+        let msg = AirwireIPCMessage(kind: .log, token: sharedSecret, log: entry)
         sendLoopbackMessage(msg, via: fd, toPort: appPort)
     }
 
@@ -342,22 +408,26 @@ public final class AirwireExtensionIPCClient {
         guard fd >= 0 else { return }
         var buf = [UInt8](repeating: 0, count: 16384)
         while true {
-            let n = Darwin.recv(fd, &buf, buf.count, 0)
+            var senderAddr = sockaddr_in()
+            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n: ssize_t = withUnsafeMutablePointer(to: &senderAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    Darwin.recvfrom(fd, &buf, buf.count, 0, sa, &senderLen)
+                }
+            }
             if n <= 0 { break }
-            guard let msg = try? JSONDecoder().decode(AirwireIPCMessage.self, from: Data(buf[0..<n])) else { continue }
+            guard let msg = try? JSONDecoder().decode(AirwireIPCMessage.self, from: Data(buf[0..<n])),
+                  isAuthorized(msg: msg, sender: senderAddr) else {
+                continue
+            }
             switch msg.kind {
             case .config:
                 if var cfg = msg.config {
                     cfg.sanitize()
-                    if let tok = msg.token {
-                        expectedStopToken = tok
-                    }
                     onConfig(cfg)
                 }
             case .stop:
-                if let expected = expectedStopToken, msg.token == expected {
-                    onStop()
-                }
+                onStop()
             case .getConfig, .stats, .log:
                 break
             }
