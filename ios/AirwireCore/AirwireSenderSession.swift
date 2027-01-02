@@ -74,8 +74,13 @@ public final class AirwireSenderSession {
         )
         self.isRunning = true
 
-        darwinNotifier.observe(name: AirwireConstants.configChangedNotification) { [weak self] in
-            self?.reloadLiveSettings()
+        // Only observe cross-process Darwin config notifications when a shared App Group container
+        // actually exists; otherwise (TrollStore / SideStore) live updates arrive via localhost UDP
+        // IPC and calling AirwireConfig.load() in the extension would overwrite live gain/mute with defaults.
+        if AirwireSharedContainer.containerURL != nil {
+            darwinNotifier.observe(name: AirwireConstants.configChangedNotification) { [weak self] in
+                self?.reloadLiveSettings()
+            }
         }
 
         // Keep shared stats fresh during silence or ReplayKit pauses so the main app
