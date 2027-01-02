@@ -44,6 +44,7 @@ final class StreamViewModel: ObservableObject {
     private var configSnapshot: AirwireConfig = AirwireConfig()
     private var pollTimer: Timer?
     private var captureObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
     private var lastIPCStatsAt: TimeInterval = 0
 
     init() {
@@ -64,6 +65,7 @@ final class StreamViewModel: ObservableObject {
         applyIdleTimer()
         startIPCServer()
         observeScreenCapture()
+        observeForeground()
         startPolling()
         preflightLocalNetworkPermission()
     }
@@ -72,6 +74,9 @@ final class StreamViewModel: ObservableObject {
         pollTimer?.invalidate()
         ipcServer.stop()
         if let obs = captureObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = foregroundObserver {
             NotificationCenter.default.removeObserver(obs)
         }
     }
@@ -208,6 +213,21 @@ final class StreamViewModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.isScreenCaptured = UIScreen.main.isCaptured
+            }
+        }
+    }
+
+    /// Rebinds the localhost UDP IPC socket when returning from background suspension
+    /// (iOS can reclaim sockets of suspended apps while the user is in another app/game).
+    private func observeForeground() {
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.ipcServer.start()
+                self?.refreshSharedState()
             }
         }
     }

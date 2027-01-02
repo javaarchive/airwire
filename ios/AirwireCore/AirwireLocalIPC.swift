@@ -10,8 +10,25 @@ public enum AirwireSharedContainer {
     private static let secretLock = NSLock()
     private static var cachedSecret: String?
 
+    public static var resolvedAppGroupID: String {
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AirwireConstants.appGroupID) != nil {
+            return AirwireConstants.appGroupID
+        }
+        if AirwireConstants.appGroupID != AirwireConstants.legacyAppGroupID,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AirwireConstants.legacyAppGroupID) != nil {
+            return AirwireConstants.legacyAppGroupID
+        }
+        return AirwireConstants.appGroupID
+    }
+
     public static var containerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AirwireConstants.appGroupID)
+        if let dynamicURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AirwireConstants.appGroupID) {
+            return dynamicURL
+        }
+        if AirwireConstants.appGroupID != AirwireConstants.legacyAppGroupID {
+            return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AirwireConstants.legacyAppGroupID)
+        }
+        return nil
     }
 
     public static func fileURL(_ filename: String) -> URL? {
@@ -217,6 +234,7 @@ public final class AirwireAppIPCServer {
     private let sharedSecret: String?
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
+    private var pendingRestart = false
     private let queue = DispatchQueue(label: "com.javaarchive.airwire.ipc.app", qos: .utility)
 
     public var configProvider: (() -> AirwireConfig)?
@@ -234,11 +252,47 @@ public final class AirwireAppIPCServer {
     }
 
     deinit {
-        stop()
+        if let source = readSource {
+            source.cancel()
+        } else if fd >= 0 {
+            Darwin.close(fd)
+        }
     }
 
     public func start() {
-        stop()
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if let existing = self.readSource {
+                self.pendingRestart = true
+                self.readSource = nil
+                self.fd = -1
+                existing.cancel()
+            } else {
+                if self.fd >= 0 {
+                    Darwin.close(self.fd)
+                    self.fd = -1
+                }
+                self.bindAndStartLocked()
+            }
+        }
+    }
+
+    public func stop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingRestart = false
+            if let source = self.readSource {
+                self.readSource = nil
+                self.fd = -1
+                source.cancel()
+            } else if self.fd >= 0 {
+                Darwin.close(self.fd)
+                self.fd = -1
+            }
+        }
+    }
+
+    private func bindAndStartLocked() {
         let sock = makeLoopbackUDPSocket(bindPort: appPort)
         guard sock >= 0 else { return }
         self.fd = sock
@@ -247,22 +301,14 @@ public final class AirwireAppIPCServer {
         source.setEventHandler { [weak self] in
             self?.drainIncoming()
         }
-        source.setCancelHandler {
+        source.setCancelHandler { [weak self] in
             Darwin.close(sock)
+            guard let self = self, self.pendingRestart else { return }
+            self.pendingRestart = false
+            self.bindAndStartLocked()
         }
         source.resume()
         self.readSource = source
-    }
-
-    public func stop() {
-        if let source = readSource {
-            source.cancel()
-            readSource = nil
-            fd = -1
-        } else if fd >= 0 {
-            Darwin.close(fd)
-            fd = -1
-        }
     }
 
     public func pushLiveConfig(_ config: AirwireConfig) {

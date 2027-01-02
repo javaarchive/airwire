@@ -1,21 +1,48 @@
 import Foundation
 
 public enum AirwireConstants {
-    public static let appGroupID = "group.com.javaarchive.airwire"
-    public static let mainBundleID = "com.javaarchive.airwire"
-    public static let broadcastExtensionBundleID = "com.javaarchive.airwire.BroadcastExtension"
+    public static let extensionSuffix = ".BroadcastExtension"
+
+    /// Main app bundle ID, derived dynamically so SideStore/AltStore team-ID suffixes
+    /// (e.g. `com.javaarchive.airwire.ABCDE12345`) are respected automatically.
+    public static var mainBundleID: String {
+        guard let current = Bundle.main.bundleIdentifier, !current.isEmpty else {
+            return "com.javaarchive.airwire"
+        }
+        if current.hasSuffix(extensionSuffix) {
+            return String(current.dropLast(extensionSuffix.count))
+        }
+        return current
+    }
+
+    /// Broadcast extension bundle ID matching the current signing/bundle prefix.
+    public static var broadcastExtensionBundleID: String {
+        "\(mainBundleID)\(extensionSuffix)"
+    }
+
+    /// App Group ID matching the current bundle prefix (handles SideStore/AltStore rewriting
+    /// `group.com.javaarchive.airwire` -> `group.com.javaarchive.airwire.<TEAMID>`).
+    public static var appGroupID: String {
+        "group.\(mainBundleID)"
+    }
+
+    public static let legacyAppGroupID = "group.com.javaarchive.airwire"
     public static let configDefaultsKey = "airwire.config.v1"
     public static let targetsDefaultsKey = "airwire.targets.v1"
     public static let statsDefaultsKey = "airwire.stats.v1"
     public static let logsDefaultsKey = "airwire.logs.v1"
-    public static let configChangedNotification = "com.javaarchive.airwire.configChanged"
-    public static let broadcastStopNotification = "com.javaarchive.airwire.stopBroadcast"
+    public static var configChangedNotification: String { "\(mainBundleID).configChanged" }
+    public static var broadcastStopNotification: String { "\(mainBundleID).stopBroadcast" }
     public static let stopRequestedAtDefaultsKey = "airwire.stopRequestedAt.v1"
 
-    /// Uses the App Group container when available (TrollStore / signed installs),
-    /// and falls back gracefully to `UserDefaults.standard` (e.g. LiveContainer).
+    /// Uses the App Group container when available (signed installs / paid SideStore),
+    /// and falls back gracefully to `UserDefaults.standard` (free SideStore / TrollStore / LiveContainer).
     public static var sharedDefaults: UserDefaults {
-        UserDefaults(suiteName: appGroupID) ?? UserDefaults.standard
+        if AirwireSharedContainer.containerURL != nil,
+           let group = UserDefaults(suiteName: AirwireSharedContainer.resolvedAppGroupID) {
+            return group
+        }
+        return UserDefaults.standard
     }
 }
 
@@ -377,16 +404,28 @@ public struct AirwireConfig: Codable, Equatable {
 
 public enum AirwireTargetStore {
     public static func load(from defaults: UserDefaults = AirwireConstants.sharedDefaults) -> [AirwireTarget] {
-        guard let data = defaults.data(forKey: AirwireConstants.targetsDefaultsKey),
-              let targets = try? JSONDecoder().decode([AirwireTarget].self, from: data) else {
-            return []
+        if let fileTargets = AirwireSharedContainer.readJSON([AirwireTarget].self, filename: "targets.json") {
+            return fileTargets
         }
-        return targets
+        if let data = defaults.data(forKey: AirwireConstants.targetsDefaultsKey),
+           let targets = try? JSONDecoder().decode([AirwireTarget].self, from: data) {
+            return targets
+        }
+        if defaults != UserDefaults.standard,
+           let data = UserDefaults.standard.data(forKey: AirwireConstants.targetsDefaultsKey),
+           let targets = try? JSONDecoder().decode([AirwireTarget].self, from: data) {
+            return targets
+        }
+        return []
     }
 
     public static func save(_ targets: [AirwireTarget], to defaults: UserDefaults = AirwireConstants.sharedDefaults) {
+        AirwireSharedContainer.writeJSON(targets, filename: "targets.json")
         if let data = try? JSONEncoder().encode(targets) {
             defaults.set(data, forKey: AirwireConstants.targetsDefaultsKey)
+            if defaults != UserDefaults.standard {
+                UserDefaults.standard.set(data, forKey: AirwireConstants.targetsDefaultsKey)
+            }
         }
     }
 }
